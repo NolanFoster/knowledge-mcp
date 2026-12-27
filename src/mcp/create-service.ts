@@ -1,10 +1,11 @@
 /**
- * Shared factory for building a KnowledgeService from a BundleStore + on-disk/memory SQLite.
+ * Node-only factory: one in-process `BundleIndexCore` per bundle, with SQLite
+ * on disk or in memory. Workers build their service in `src/worker.ts` instead.
  */
 
 import { KnowledgeService, type BundleRuntime } from "./service.js";
-import { BundleIndexer } from "../indexing/indexer.js";
-import { NodeSqlDb } from "../indexing/sql-db.js";
+import { BundleIndexCore } from "../indexing/core.js";
+import { NodeSqlDb } from "../indexing/node-sql-db.js";
 import type { BundleStore } from "../store/types.js";
 import { capsFromEnv, type OkfCaps } from "../okf/caps.js";
 
@@ -29,22 +30,20 @@ export async function createLocalKnowledgeService(opts: {
         : opts.sqlitePath
           ? `${opts.sqlitePath}-${id}.sqlite`
           : ":memory:";
-    const db = new NodeSqlDb(filename);
-    const indexer = new BundleIndexer({
+    const index = new BundleIndexCore({
       bundleId: id,
       store: opts.store,
-      db,
+      db: new NodeSqlDb(filename),
       caps,
       batchSize: 100,
       nowMs: opts.nowMs,
     });
     if (opts.reindex !== false) {
-      await indexer.reindexAll();
+      await index.reindexAll();
     }
     bundles.set(id, {
       store: opts.store,
-      db,
-      indexer,
+      index,
       directWrite: direct.has(id),
     });
   }

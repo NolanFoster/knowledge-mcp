@@ -10,8 +10,8 @@ import {
 import { bundleCapWarning, type OkfCaps, DEFAULT_CAPS } from "../okf/caps.js";
 import { PathGuardError } from "../okf/paths.js";
 import type { BundleStore } from "../store/types.js";
-import type { SqlDb } from "./sql-db.js";
-import { migrate } from "./sql-db.js";
+import type { SqlDb } from "./sql.js";
+import { migrate } from "./sql.js";
 import {
   SYNC_KEYS,
   type SyncState,
@@ -168,12 +168,7 @@ export class BundleIndexer {
 
   /** Run reindex until complete (for tests / local). */
   async reindexAll(): Promise<SyncState> {
-    this.setSync("file_list", "");
-    this.db.run(`DELETE FROM sync_state WHERE key = ?`, "file_list");
-    // force fresh
-    this.setSync("file_list", "");
-    // Clear file_list key properly
-    this.db.run(`DELETE FROM sync_state WHERE key = ?`, "file_list");
+    this.setSync("file_list", null);
 
     let done = false;
     let guard = 0;

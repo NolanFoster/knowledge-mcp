@@ -5,8 +5,7 @@
 import {
   analyzeMarkdownFile,
   applyBodyPatch,
-  appendLogEntry,
-  nearestLogPath,
+  parseFrontmatter,
   patchFrontmatterLossless,
   unifiedDiff,
   wrapUntrusted,
@@ -18,15 +17,13 @@ import {
   capsFromEnv,
 } from "../okf/index.js";
 import { authorize, type Principal, AuthError } from "../auth/index.js";
-import { BundleIndexer } from "../indexing/indexer.js";
-import type { SqlDb } from "../indexing/sql-db.js";
+import type { BundleIndexClient } from "../indexing/client.js";
 import type { BundleStore } from "../store/types.js";
 import { PreconditionFailedError } from "../store/types.js";
 
 export interface BundleRuntime {
   store: BundleStore;
-  db: SqlDb;
-  indexer: BundleIndexer;
+  index: BundleIndexClient;
   /** When true, propose/revise write directly into the bundle. */
   directWrite?: boolean;
 }
@@ -52,11 +49,6 @@ export class KnowledgeService {
     this.actor = opts.actor ?? "knowledge-mcp/0.3.0";
   }
 
-  setNow(nowMs: number): void {
-    this.nowMs = nowMs;
-    for (const b of this.bundles.values()) b.indexer.setNow(nowMs);
-  }
-
   private rt(bundleId: string): BundleRuntime {
     const b = this.bundles.get(bundleId);
     if (!b) throw new Error(`unknown bundle: ${bundleId}`);
@@ -67,11 +59,10 @@ export class KnowledgeService {
     const out = [];
     for (const [id, rt] of this.bundles) {
       authorize(principal, id, "read");
-      const state = rt.indexer.getSyncState();
+      const state = await rt.index.getSyncState();
       let meta: Record<string, unknown> = {};
       const indexFile = await rt.store.getFile(id, "index.md");
       if (indexFile?.text) {
-        const { parseFrontmatter } = await import("../okf/frontmatter.js");
         const fm = parseFrontmatter(indexFile.text);
         if (fm.data) meta = fm.data;
       }
@@ -100,7 +91,7 @@ export class KnowledgeService {
   ) {
     authorize(principal, args.bundle, "read");
     const rt = this.rt(args.bundle);
-    return rt.indexer.search(args.query, {
+    return rt.index.search(args.query, {
       limit: args.limit,
       currentOnly: args.current_only,
     });
@@ -112,13 +103,13 @@ export class KnowledgeService {
   ) {
     authorize(principal, args.bundle, "read");
     const rt = this.rt(args.bundle);
-    const row = rt.indexer.getConcept(args.id);
+    const row = await rt.index.getConcept(args.id);
     if (!row) throw new Error(`concept not found: ${args.id}`);
 
     const path = String(row.path);
     const file = await rt.store.getFile(args.bundle, path);
     const content = file?.text ?? String(row.body ?? "");
-    const edges = rt.indexer.listEdges(String(row.id));
+    const edges = await rt.index.listEdges(String(row.id));
     const attestation =
       row.attestation_json != null
         ? JSON.parse(String(row.attestation_json))
@@ -144,7 +135,7 @@ export class KnowledgeService {
       incoming_links: edges.incoming,
       outgoing_links: edges.outgoing,
       attestation,
-      index_status: rt.indexer.getSyncState().status,
+      index_status: (await rt.index.getSyncState()).status,
     };
   }
 
@@ -164,7 +155,7 @@ export class KnowledgeService {
     const maxNodes = args.max_nodes ?? 50;
     const tokenBudget = args.token_budget ?? 8000;
 
-    const start = rt.indexer.getConcept(args.start);
+    const start = await rt.index.getConcept(args.start);
     if (!start) throw new Error(`start concept not found: ${args.start}`);
 
     const visited = new Set<string>();
@@ -182,7 +173,7 @@ export class KnowledgeService {
       if (visited.has(item.id)) continue;
       visited.add(item.id);
 
-      const concept = rt.indexer.getConcept(item.id);
+      const concept = await rt.index.getConcept(item.id);
       if (!concept) continue;
 
       const approx =
@@ -212,7 +203,7 @@ export class KnowledgeService {
       tokens += approx;
 
       if (item.depth >= hops) continue;
-      const { outgoing } = rt.indexer.listEdges(String(concept.id));
+      const { outgoing } = await rt.index.listEdges(String(concept.id));
       for (const e of outgoing) {
         if (Number(e.external) === 1) continue;
         edges.push({
@@ -248,7 +239,7 @@ export class KnowledgeService {
   ) {
     authorize(principal, args.bundle, "audit");
     const rt = this.rt(args.bundle);
-    const state = rt.indexer.getSyncState();
+    const state = await rt.index.getSyncState();
     const checks = new Set(
       args.checks ?? [
         "stale",
@@ -265,8 +256,8 @@ export class KnowledgeService {
     );
 
     const findings: Array<Record<string, unknown>> = [];
-    const concepts = rt.indexer.listConcepts();
-    const files = rt.indexer.listIndexedFiles();
+    const concepts = await rt.index.listConcepts();
+    const files = await rt.index.listIndexedFiles();
     const fileSet = new Set(files.map((f) => String(f.path)));
     const lowerMap = new Map<string, string[]>();
     for (const f of fileSet) {
@@ -378,7 +369,7 @@ export class KnowledgeService {
     }
 
     if (checks.has("broken_links") || checks.has("case_mismatch")) {
-      const edges = rt.indexer.listInternalEdges();
+      const edges = await rt.index.listInternalEdges();
       for (const e of edges) {
         const to = String(e.to_path);
         if (!to.endsWith(".md") && !fileSet.has(to)) {
@@ -519,7 +510,12 @@ export class KnowledgeService {
 
     const direct = args.direct || rt.directWrite;
     if (direct) {
-      return this.writeThrough(rt, args.bundle, path, content, null, "Creation");
+      return rt.index.writeThrough({
+        path,
+        content,
+        ifMatch: null,
+        logKind: "Creation",
+      });
     }
 
     if (!rt.store.openProposal) {
@@ -560,7 +556,7 @@ export class KnowledgeService {
       throw new Error("sources[] is required");
     }
 
-    const row = rt.indexer.getConcept(args.id);
+    const row = await rt.index.getConcept(args.id);
     if (!row) throw new Error(`concept not found: ${args.id}`);
     const path = String(row.path);
     const file = await rt.store.getFile(args.bundle, path);
@@ -617,14 +613,12 @@ export class KnowledgeService {
 
     const direct = args.direct || rt.directWrite;
     if (direct) {
-      const result = await this.writeThrough(
-        rt,
-        args.bundle,
+      const result = await rt.index.writeThrough({
         path,
         content,
-        file.etag,
-        "Update",
-      );
+        ifMatch: file.etag,
+        logKind: "Update",
+      });
       return { ...result, diff };
     }
 
@@ -660,50 +654,6 @@ export class KnowledgeService {
       mimeType: "text/markdown",
       text: wrapUntrusted(file.text),
     };
-  }
-
-  /**
-   * Write-through: serialize via logical queue → put file → append log.md
-   * with ifMatch → update index ONLY after storage confirms.
-   */
-  private async writeThrough(
-    rt: BundleRuntime,
-    bundleId: string,
-    path: string,
-    content: string,
-    ifMatch: string | null,
-    logKind: string,
-  ) {
-    // Validate size
-    const bytes = new TextEncoder().encode(content);
-    if (bytes.byteLength > this.caps.maxFileBytes) {
-      throw new Error(`refusing write: exceeds OKF_MAX_FILE_BYTES`);
-    }
-
-    const put = await rt.store.putFile(bundleId, path, bytes, {
-      ifMatch: ifMatch ?? undefined,
-      contentType: "text/markdown; charset=utf-8",
-    });
-
-    // Append to nearest log.md in same queued step
-    const logPath = nearestLogPath(path);
-    const existingLog = await rt.store.getFile(bundleId, logPath);
-    const logText = appendLogEntry(existingLog?.text, {
-      kind: logKind,
-      summary: `${logKind === "Creation" ? "Created" : "Updated"} concept`,
-      linkPath: path,
-    });
-    await rt.store.putFile(
-      bundleId,
-      logPath,
-      new TextEncoder().encode(logText),
-      { ifMatch: existingLog?.etag, contentType: "text/markdown; charset=utf-8" },
-    );
-
-    // Index only after storage confirms
-    await rt.indexer.indexAfterWrite(path, content, put.etag, bytes.byteLength);
-
-    return { path, etag: put.etag, written: true };
   }
 }
 

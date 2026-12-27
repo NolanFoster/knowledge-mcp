@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MemoryBundleStore } from "../../src/store/memory.js";
-import { NodeSqlDb } from "../../src/indexing/sql-db.js";
+import { NodeSqlDb } from "../../src/indexing/node-sql-db.js";
 import { BundleIndexer } from "../../src/indexing/indexer.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
