@@ -1,0 +1,56 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "knowledge-mcp",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-05-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BUNDLE_INDEX",
+        "class_name": "BundleIndexDO"
+      },
+      {
+        "name": "MCP_OBJECT",
+        "class_name": "KnowledgeMcp"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BundleIndexDO", "KnowledgeMcp"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUNDLES",
+      "bucket_name": "okf-bundles"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "DIRTY_PATHS",
+        "queue": "okf-dirty-paths"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "okf-dirty-paths",
+        "max_batch_size": 10,
+        "max_retries": 3
+      }
+    ]
+  },
+  "vars": {
+    "OKF_MAX_FRONTMATTER_BYTES": "65536",
+    "OKF_MAX_FILE_BYTES": "1048576",
+    "OKF_MAX_BUNDLE_BYTES": "268435456",
+    "OKF_MAX_BUNDLE_FILES": "10000",
+    "OKF_ALLOW_WRITES": "false"
+  }
+}
