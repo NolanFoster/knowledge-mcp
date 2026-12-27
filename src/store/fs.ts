@@ -213,7 +213,9 @@ export class FsBundleStore implements BundleStore {
   }
 
   /**
-   * Resolve path inside bundle root; follow symlinks and reject escapes.
+   * Resolve a bundle-relative path to an absolute one. Every existing component,
+   * including ancestors of a file that does not exist yet, must resolve inside
+   * the bundle root, so a symlinked directory cannot redirect reads or writes.
    */
   private async resolveInside(
     bundleId: string,
@@ -229,48 +231,28 @@ export class FsBundleStore implements BundleStore {
       throw new PathGuardError(`bundle root missing: ${bundleId}`);
     });
 
-    const abs = path.resolve(root, ...rel.split("/"));
-
-    // If file/dir exists, realpath and check; if not, check parent chain
-    try {
-      const lst = await lstat(abs);
-      if (lst.isSymbolicLink() || lst.isFile() || lst.isDirectory()) {
-        const real = await realpath(abs);
-        if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
-          throw new PathGuardError("symlink or path escapes bundle root");
-        }
-        return abs;
-      }
-    } catch (e) {
-      if (e instanceof PathGuardError) throw e;
-    }
-
-    // Non-existent path: ensure the resolved lexical path stays under root
-    if (!abs.startsWith(rootReal + path.sep) && abs !== rootReal) {
-      // Also check each existing parent for symlink escape
-      let cur = path.dirname(abs);
-      while (cur.startsWith(rootReal)) {
-        try {
-          const lst = await lstat(cur);
-          if (lst.isSymbolicLink()) {
-            const real = await realpath(cur);
-            if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
-              throw new PathGuardError("symlink escapes bundle root");
-            }
+    let cur = rootReal;
+    for (const seg of rel.split("/")) {
+      cur = path.join(cur, seg);
+      let real: string;
+      try {
+        real = await realpath(cur);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+          try {
+            await lstat(cur);
+          } catch {
+            break;
           }
-        } catch (e) {
-          if (e instanceof PathGuardError) throw e;
+          throw new PathGuardError("dangling symlink in bundle path");
         }
-        if (cur === rootReal) break;
-        const parent = path.dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
+        throw e;
       }
-      if (!abs.startsWith(rootReal + path.sep) && abs !== rootReal) {
-        throw new PathGuardError("path escapes bundle root");
+      if (!isInside(rootReal, real)) {
+        throw new PathGuardError("symlink or path escapes bundle root");
       }
     }
-    return abs;
+    return path.join(rootReal, ...rel.split("/"));
   }
 
   private recordChange(
@@ -323,6 +305,10 @@ async function walk(
       if (!prefix || rel.startsWith(prefix)) out.push(rel);
     }
   }
+}
+
+function isInside(rootReal: string, candidate: string): boolean {
+  return candidate === rootReal || candidate.startsWith(rootReal + path.sep);
 }
 
 function etagOf(body: Uint8Array): string {
