@@ -127,20 +127,25 @@ export class R2BundleStore implements BundleStore {
   ): Promise<PutResult> {
     const rel = guardBundlePath(rawPath);
     const key = this.key(bundleId, rel);
-    if (opts?.ifMatch != null) {
-      const head = await this.bucket.head(key);
-      const etag = head ? head.httpEtag || `"${head.etag}"` : null;
-      if (etag !== opts.ifMatch) throw new PreconditionFailedError();
-    }
-    const existing = await this.bucket.head(key);
+    const conditional = opts?.ifMatch != null;
+    const existed = conditional ? true : (await this.bucket.head(key)) != null;
     const result = await this.bucket.put(key, body, {
       httpMetadata: {
         contentType: opts?.contentType ?? "text/markdown; charset=utf-8",
       },
+      ...(conditional
+        ? { onlyIf: { etagMatches: bareEtag(opts!.ifMatch!) } }
+        : {}),
     });
+    // R2 returns null instead of writing when the onlyIf condition fails.
+    if (!result) {
+      throw new PreconditionFailedError(
+        `ifMatch precondition failed for ${rel}`,
+      );
+    }
     const etag = result.httpEtag || `"${result.etag}"`;
     this.recordChange(bundleId, rel, etag, false);
-    return { path: rel, etag, created: !existing };
+    return { path: rel, etag, created: !existed };
   }
 
   async deleteFile(
@@ -245,6 +250,11 @@ export class R2BundleStore implements BundleStore {
     list.push({ path: filePath, etag, deleted, cursor });
     this.changes.set(bundleId, list);
   }
+}
+
+/** R2 `onlyIf.etagMatches` takes the bare etag, not the quoted HTTP form. */
+export function bareEtag(etag: string): string {
+  return etag.replace(/^W\//, "").replace(/^"|"$/g, "");
 }
 
 function fnv(h: number, s: string): number {
