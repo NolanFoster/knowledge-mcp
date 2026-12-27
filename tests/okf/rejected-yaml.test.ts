@@ -5,7 +5,7 @@ import type { Principal } from "../../src/auth/index.js";
 
 const admin: Principal = {
   sub: "test",
-  scopes: new Set(["mcp:okf"]),
+  scopes: new Set(["mcp:okf", "okf:write"]),
   authMode: "token",
 };
 

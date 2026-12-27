@@ -49,7 +49,15 @@ export async function authenticateRequest(
     resourceUrl,
   ).toString();
 
-  // Prefer OAuth when JWKS configured
+  if (config.jwksUrl && !config.authToken && !bearer) {
+    throw new AuthError(
+      401,
+      "invalid_token",
+      "missing bearer token",
+      buildWwwAuthenticate(config, metaUrl),
+    );
+  }
+
   if (config.jwksUrl && bearer) {
     try {
       const { payload } = await jwtVerify(bearer, getJwks(config.jwksUrl), {

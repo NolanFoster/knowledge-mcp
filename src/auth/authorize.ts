@@ -56,11 +56,15 @@ export function authorize(
 ): void {
   const scopes = principal.scopes;
 
-  // mcp:okf grants full access
-  if (scopes.has("mcp:okf")) return;
-
+  // mcp:okf grants use of the server and read access; writes always need okf:write.
   if (READ_ACTIONS.includes(action)) {
-    if (scopes.has("okf:read") || scopes.has("okf:write")) return;
+    if (
+      scopes.has("mcp:okf") ||
+      scopes.has("okf:read") ||
+      scopes.has("okf:write")
+    ) {
+      return;
+    }
     throw insufficientScope("okf:read");
   }
 
@@ -84,22 +88,74 @@ export function principalFromTokenMode(
   config: AuthConfig,
   bearer: string | undefined,
 ): Principal {
-  if (!config.authToken) {
-    // No auth configured → open local/dev with read+write based on allowWrites
-    const scopes = new Set<string>(["okf:read", "mcp:okf"]);
-    if (config.allowWrites) scopes.add("okf:write");
-    return { sub: "anonymous", scopes, authMode: "anonymous" };
+  if (config.authToken) {
+    if (!bearer || !constantTimeEqual(bearer, config.authToken)) {
+      throw new AuthError(401, "invalid_token", "invalid or missing token");
+    }
   }
 
-  if (!bearer || bearer !== config.authToken) {
-    throw new AuthError(401, "invalid_token", "invalid or missing token");
-  }
+  // Static and unauthenticated principals are read-only unless writes are explicitly enabled.
+  const scopes = new Set<string>(["okf:read"]);
+  if (config.allowWrites) scopes.add("okf:write");
+  return config.authToken
+    ? { sub: "gateway", scopes, authMode: "token" }
+    : { sub: "anonymous", scopes, authMode: "anonymous" };
+}
 
-  const scopes = new Set<string>(["okf:read", "mcp:okf"]);
-  if (config.allowWrites) {
-    scopes.add("okf:write");
+function constantTimeEqual(a: string, b: string): boolean {
+  const left = new TextEncoder().encode(a);
+  const right = new TextEncoder().encode(b);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
   }
-  return { sub: "gateway", scopes, authMode: "token" };
+  return diff === 0;
+}
+
+/** Serializable form of a principal, stored as MCP session props. */
+export type SessionProps = {
+  sub: string;
+  scopes: string[];
+  authMode: Principal["authMode"];
+} & Record<string, unknown>;
+
+export function principalToProps(principal: Principal): SessionProps {
+  return {
+    sub: principal.sub,
+    scopes: [...principal.scopes].sort(),
+    authMode: principal.authMode,
+  };
+}
+
+/** Missing or malformed props yield a principal with no scopes, so every action is denied. */
+export function principalFromProps(props: unknown): Principal {
+  if (!props || typeof props !== "object") {
+    return { sub: "unknown", scopes: new Set(), authMode: "anonymous" };
+  }
+  const p = props as Partial<SessionProps>;
+  const scopes = Array.isArray(p.scopes)
+    ? p.scopes.filter((s): s is string => typeof s === "string")
+    : [];
+  const authMode =
+    p.authMode === "oauth" || p.authMode === "token" ? p.authMode : "anonymous";
+  return {
+    sub: typeof p.sub === "string" ? p.sub : "unknown",
+    scopes: new Set(scopes),
+    authMode,
+  };
+}
+
+/**
+ * A request may reuse an MCP session only as the principal that opened it, and
+ * only while it still holds every scope the session was granted.
+ */
+export function sessionAllows(sessionProps: unknown, current: Principal): boolean {
+  const session = principalFromProps(sessionProps);
+  if (session.sub !== current.sub) return false;
+  for (const scope of session.scopes) {
+    if (!current.scopes.has(scope)) return false;
+  }
+  return true;
 }
 
 export function buildWwwAuthenticate(
