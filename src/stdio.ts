@@ -7,6 +7,7 @@
  *   OKF_BUNDLES=finance=./examples/finance-bundle knowledge-mcp
  */
 
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -60,6 +61,7 @@ async function main(): Promise<void> {
   const dataDir = process.env.OKF_INDEX_DIR
     ? path.resolve(process.env.OKF_INDEX_DIR)
     : path.resolve(process.cwd(), ".okf-index");
+  await mkdir(dataDir, { recursive: true });
 
   const service = await createLocalKnowledgeService({
     store,
