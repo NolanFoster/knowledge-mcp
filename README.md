@@ -58,16 +58,20 @@ npx wrangler r2 bucket create okf-bundles
 npm run deploy
 ```
 
-Upload a bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>`.
+Set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>` with a token that has `okf:write`. Each bundle's index lives in its own `BundleIndexDO` (Durable Object SQLite); writes and reindex chunks for a bundle run one at a time through that object. Bundles listed in `OKF_DIRECT_WRITE_BUNDLES` accept `direct: true` writes; everything else is staged as drafts.
 
 ### Auth
 
 | Mode | Env | Behavior |
 | --- | --- | --- |
-| Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** unless `OKF_ALLOW_WRITES=true` |
-| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, optional `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; scopes `mcp:okf`, `okf:read`, `okf:write` |
+| Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write` |
+| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, optional `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; every request needs a valid bearer token |
 
-RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Insufficient scope returns **403** with `WWW-Authenticate` (`error=insufficient_scope`); set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
+Scopes: `mcp:okf` or `okf:read` allow reading and auditing; `propose_concept`, `revise_concept`, and `/admin/reindex` require `okf:write`. With no auth configured (local development only) access is anonymous and read-only unless `OKF_ALLOW_WRITES=true`.
+
+Tools run as the principal that opened the MCP session. A session can only be continued by the same subject with at least the scopes it was opened with; anything else gets **403**.
+
+RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or invalid tokens return **401** and insufficient scope returns **403**, both with `WWW-Authenticate`; set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
 
 ### Size caps
 
@@ -89,7 +93,8 @@ See [`examples/finance-bundle/`](examples/finance-bundle/) — a neutral sample 
 ```bash
 npm run lint
 npm run typecheck
-npm test
+npm test              # includes an end-to-end run of the Worker in workerd
+npm run check:worker  # bundles the Worker and fails if node:sqlite leaks in
 ```
 
 ## License

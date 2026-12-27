@@ -20,3 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Auth: static `AUTH_TOKEN` gateway and OAuth 2.1 JWKS (RFC 9728 resource metadata)
 - Cloudflare Worker + Durable Object entry (`src/worker.ts`) and Node stdio entry (`src/stdio.ts`)
 - Example `examples/finance-bundle/` and GitHub Actions CI
+
+### Security
+
+- MCP tools and resources run as the authenticated principal stored in the session props; sessions are bound to their opener's subject and scopes
+- OAuth-only deployments reject requests without a bearer token (401 + `WWW-Authenticate`)
+- `mcp:okf` and `okf:read` are read-only; writes and `POST /admin/reindex` require `okf:write`; static tokens get `okf:write` only with `OKF_ALLOW_WRITES=true`
+- Filesystem store resolves every existing ancestor with `realpath` before creating files, so symlinked directories cannot redirect writes outside the bundle
+- R2 `ifMatch` writes use an atomic conditional PUT (`onlyIf.etagMatches`); lost races, including on `log.md`, raise `PreconditionFailedError`
+
+### Changed
+
+- The Worker indexes through one `BundleIndexDO` per bundle (Durable Object SQLite) instead of an in-session `node:sqlite` index; the Worker bundle no longer pulls in `node:sqlite`
+- Write-through (file, `log.md`, index) and reindex chunks are serialized per bundle in both the Durable Object and the Node runtime
+- The stdio entry creates `OKF_INDEX_DIR` if it does not exist
