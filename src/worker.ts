@@ -1,30 +1,39 @@
 /**
- * Cloudflare Worker entry: MCP over HTTP + OAuth metadata + queue consumer.
+ * Cloudflare Worker entry: MCP over HTTP, OAuth metadata, admin reindex, and
+ * the dirty-path queue consumer. Indexes live in one `BundleIndexDO` per bundle.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import {
-  authenticateRequest,
   authConfigFromEnv,
+  authenticateRequest,
+  authorize,
   AuthError,
   buildWwwAuthenticate,
+  principalFromProps,
+  principalToProps,
   protectedResourceMetadata,
+  sessionAllows,
+  type AuthConfig,
   type Principal,
+  type SessionProps,
 } from "./auth/index.js";
-import { BundleIndexDO, type DirtyPathMessage } from "./indexing/bundle-index-do.js";
+import {
+  BundleIndexDO,
+  type DirtyPathMessage,
+} from "./indexing/bundle-index-do.js";
+import { DurableObjectIndexClient } from "./indexing/do-client.js";
 import { R2BundleStore } from "./store/r2.js";
-import { createLocalKnowledgeService } from "./mcp/create-service.js";
+import { KnowledgeService, type BundleRuntime } from "./mcp/service.js";
 import { registerOkfResources, registerOkfTools } from "./mcp/tools.js";
-import { MemoryBundleStore } from "./store/memory.js";
-import { KnowledgeService } from "./mcp/service.js";
 import { capsFromEnv } from "./okf/caps.js";
 
 export { BundleIndexDO };
 
 export interface Env {
-  BUNDLE_INDEX: DurableObjectNamespace;
-  MCP_OBJECT: DurableObjectNamespace;
+  BUNDLE_INDEX: DurableObjectNamespace<BundleIndexDO>;
+  MCP_OBJECT: DurableObjectNamespace<KnowledgeMcp>;
   BUNDLES: R2Bucket;
   DIRTY_PATHS?: Queue<DirtyPathMessage>;
   AUTH_TOKEN?: string;
@@ -34,66 +43,83 @@ export interface Env {
   OAUTH_UPGRADE_URL?: string;
   OAUTH_ISSUER?: string;
   OKF_BUNDLE_IDS?: string;
+  OKF_DIRECT_WRITE_BUNDLES?: string;
   OKF_MAX_FRONTMATTER_BYTES?: string;
   OKF_MAX_FILE_BYTES?: string;
   OKF_MAX_BUNDLE_BYTES?: string;
   OKF_MAX_BUNDLE_FILES?: string;
 }
 
-type State = { principalSub: string };
+function listEnv(raw: string | undefined, fallback: string[] = []): string[] {
+  const items = (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : fallback;
+}
 
-/**
- * Per-session MCP Durable Object. Tools call into R2-backed indexes via
- * BundleIndexDO for search-heavy paths; local memory index is warmed for demos.
- */
-export class KnowledgeMcp extends McpAgent<Env, State, Record<string, never>> {
+/** Per-session MCP Durable Object. Tools act as the principal stored in the session props. */
+export class KnowledgeMcp extends McpAgent<Env, Record<string, never>, SessionProps> {
   server = new McpServer({ name: "knowledge-mcp", version: "0.3.0" });
-  initialState: State = { principalSub: "anonymous" };
-  private principal: Principal = {
-    sub: "anonymous",
-    scopes: new Set(["mcp:okf", "okf:read", "okf:write"]),
-    authMode: "anonymous",
-  };
-  private service: KnowledgeService | null = null;
+  initialState = {};
 
   async init(): Promise<void> {
-    const envRec = this.env as unknown as Record<string, string | undefined>;
-    const caps = capsFromEnv(envRec);
-    const ids = (this.env.OKF_BUNDLE_IDS ?? "finance")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const ids = listEnv(this.env.OKF_BUNDLE_IDS, ["finance"]);
+    const direct = new Set(listEnv(this.env.OKF_DIRECT_WRITE_BUNDLES));
+    const store = new R2BundleStore({ bucket: this.env.BUNDLES, bundleIds: ids });
 
-    // Prefer R2 when bound; fall back to empty memory store for local wrangler without R2 data.
-    let store;
-    try {
-      store = new R2BundleStore({
-        bucket: this.env.BUNDLES,
-        bundleIds: ids,
+    const bundles = new Map<string, BundleRuntime>();
+    for (const id of ids) {
+      const stub = this.env.BUNDLE_INDEX.get(this.env.BUNDLE_INDEX.idFromName(id));
+      bundles.set(id, {
+        store,
+        index: new DurableObjectIndexClient(id, stub),
+        directWrite: direct.has(id),
       });
-    } catch {
-      store = new MemoryBundleStore(ids);
     }
 
-    this.service = await createLocalKnowledgeService({
-      store,
-      bundleIds: ids,
-      caps,
-      reindex: true,
+    const service = new KnowledgeService({
+      bundles,
+      caps: capsFromEnv(this.env as unknown as Record<string, string | undefined>),
     });
-
-    const getPrincipal = () => this.principal;
-    registerOkfTools(this.server, this.service, getPrincipal);
-    registerOkfResources(this.server, this.service, getPrincipal);
+    const getPrincipal = () => principalFromProps(this.props);
+    registerOkfTools(this.server, service, getPrincipal);
+    registerOkfResources(this.server, service, getPrincipal);
   }
 
-  setPrincipal(p: Principal): void {
-    this.principal = p;
-    this.setState({ principalSub: p.sub });
+  /** Props stored when the session was opened; read by the Worker to bind later requests. */
+  async getSessionProps(): Promise<unknown> {
+    return this.ctx.storage.get("props");
   }
 }
 
 const mcpHandler = KnowledgeMcp.serve("/mcp", { binding: "MCP_OBJECT" });
+
+function authErrorResponse(e: AuthError, auth: AuthConfig, origin: string): Response {
+  const headers = new Headers({ "content-type": "application/json" });
+  headers.set(
+    "WWW-Authenticate",
+    e.wwwAuthenticate ??
+      buildWwwAuthenticate(
+        auth,
+        new URL("/.well-known/oauth-protected-resource", origin).toString(),
+        { code: e.code, description: e.message },
+      ),
+  );
+  return new Response(JSON.stringify({ error: e.code, message: e.message }), {
+    status: e.status,
+    headers,
+  });
+}
+
+/** Session ids the agents SDK uses to name session Durable Objects. */
+function mcpSessionObjectName(request: Request, url: URL): string | null {
+  const streamable = request.headers.get("mcp-session-id");
+  if (streamable) return `streamable-http:${streamable}`;
+  const sse = url.searchParams.get("sessionId");
+  if (sse) return `sse:${sse}`;
+  return null;
+}
 
 export default {
   async fetch(
@@ -113,73 +139,61 @@ export default {
       return Response.json({ ok: true, name: "knowledge-mcp", version: "0.3.0" });
     }
 
-    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+    const isMcp = url.pathname === "/mcp" || url.pathname.startsWith("/mcp/");
+    const isReindex = url.pathname === "/admin/reindex" && request.method === "POST";
+    if (!isMcp && !isReindex) {
+      return new Response(
+        "knowledge-mcp: OKF v0.3 MCP server. POST /mcp, GET /.well-known/oauth-protected-resource, GET /health",
+        { status: 200, headers: { "content-type": "text/plain" } },
+      );
+    }
+
+    let principal: Principal;
+    try {
+      principal = await authenticateRequest(request, auth, url.origin);
+    } catch (e) {
+      if (e instanceof AuthError) return authErrorResponse(e, auth, url.origin);
+      throw e;
+    }
+
+    if (isReindex) {
+      const bundle = url.searchParams.get("bundle") ?? "";
+      if (!listEnv(env.OKF_BUNDLE_IDS, ["finance"]).includes(bundle)) {
+        return Response.json({ error: "unknown_bundle", bundle }, { status: 404 });
+      }
       try {
-        if (auth.authToken || auth.jwksUrl) {
-          await authenticateRequest(request, auth, url.origin);
-        }
+        authorize(principal, bundle, "write");
       } catch (e) {
-        if (e instanceof AuthError) {
-          const headers = new Headers({ "content-type": "application/json" });
-          if (e.wwwAuthenticate) {
-            headers.set("WWW-Authenticate", e.wwwAuthenticate);
-          } else {
-            headers.set(
-              "WWW-Authenticate",
-              buildWwwAuthenticate(
-                auth,
-                new URL(
-                  "/.well-known/oauth-protected-resource",
-                  url.origin,
-                ).toString(),
-                { code: e.code, description: e.message },
-              ),
-            );
-          }
-          return new Response(
-            JSON.stringify({ error: e.code, message: e.message }),
-            { status: e.status, headers },
-          );
-        }
+        if (e instanceof AuthError) return authErrorResponse(e, auth, url.origin);
         throw e;
       }
-      return mcpHandler.fetch(request, env, ctx);
+      const stub = env.BUNDLE_INDEX.get(env.BUNDLE_INDEX.idFromName(bundle));
+      return Response.json(await stub.reindex(bundle));
     }
 
-    // Trigger reindex for a bundle
-    if (url.pathname === "/admin/reindex" && request.method === "POST") {
-      const bundle = url.searchParams.get("bundle") ?? "finance";
-      const id = env.BUNDLE_INDEX.idFromName(bundle);
-      const stub = env.BUNDLE_INDEX.get(id);
-      return stub.fetch(
-        new Request(`https://do/reindex?bundle=${encodeURIComponent(bundle)}`, {
-          method: "POST",
-        }),
-      );
+    const sessionName = mcpSessionObjectName(request, url);
+    if (sessionName) {
+      const session = env.MCP_OBJECT.get(env.MCP_OBJECT.idFromName(sessionName));
+      const stored = await session.getSessionProps();
+      if (stored != null && !sessionAllows(stored, principal)) {
+        return authErrorResponse(
+          new AuthError(403, "insufficient_scope", "session belongs to a different principal"),
+          auth,
+          url.origin,
+        );
+      }
     }
 
-    return new Response(
-      "knowledge-mcp — OKF v0.3 MCP server. POST /mcp · GET /.well-known/oauth-protected-resource · GET /health",
-      { status: 200, headers: { "content-type": "text/plain" } },
-    );
+    // The agents SDK stores ctx.props as the session's props when the session is initialized.
+    (ctx as ExecutionContext & { props?: SessionProps }).props = principalToProps(principal);
+    return mcpHandler.fetch(request, env, ctx);
   },
 
-  async queue(
-    batch: MessageBatch<DirtyPathMessage>,
-    env: Env,
-  ): Promise<void> {
+  async queue(batch: MessageBatch<DirtyPathMessage>, env: Env): Promise<void> {
     for (const msg of batch.messages) {
-      const body = msg.body;
-      const id = env.BUNDLE_INDEX.idFromName(body.bundleId);
-      const stub = env.BUNDLE_INDEX.get(id);
-      // Queue dirty-path hints are always re-checked via HEAD/GET inside the DO
-      await stub.fetch(
-        new Request(`https://do/dirty?bundle=${encodeURIComponent(body.bundleId)}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      );
+      const { bundleId, path } = msg.body;
+      const stub = env.BUNDLE_INDEX.get(env.BUNDLE_INDEX.idFromName(bundleId));
+      await stub.applyDirtyPath(bundleId, path);
       msg.ack();
     }
   },
