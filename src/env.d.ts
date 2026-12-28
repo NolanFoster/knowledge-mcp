@@ -7,7 +7,10 @@ interface Env {
     path: string;
     hintEtag?: string;
     deleted?: boolean;
+    generation?: number;
   }>;
+  /** Optional: enables multi-tenant registry mode. */
+  REGISTRY_DB?: D1Database;
   AUTH_TOKEN?: string;
   OKF_ALLOW_WRITES?: string;
   OKF_ALLOW_FEEDBACK?: string;
@@ -16,8 +19,18 @@ interface Env {
   OAUTH_UPGRADE_URL?: string;
   OAUTH_ISSUER?: string;
   OKF_BUNDLE_IDS?: string;
+  OKF_DIRECT_WRITE_BUNDLES?: string;
   OKF_MAX_FRONTMATTER_BYTES?: string;
   OKF_MAX_FILE_BYTES?: string;
   OKF_MAX_BUNDLE_BYTES?: string;
   OKF_MAX_BUNDLE_FILES?: string;
+  OKF_REQUIRE_CREATE_SCOPE?: string;
+  OKF_PUBLIC_ANONYMOUS_READ?: string;
+  OKF_ADMIN_PRIVATE_READ?: string;
+  OKF_DEFAULT_MAX_PRIVATE_BUNDLES?: string;
+  OKF_DEFAULT_MAX_MEMBERS_PER_BUNDLE?: string;
+  OKF_FEEDBACK_PER_HOUR?: string;
+  OKF_LEGACY_IMPORT_VISIBILITY?: string;
+  OKF_LEGACY_IMPORT_REQUIRED_SCOPE?: string;
+  OKF_REQUIRE_AT_JWT?: string;
 }

@@ -16,11 +16,16 @@ export function registerOkfTools(
 ): void {
   server.tool(
     "list_bundles",
-    "List OKF bundles with metadata, index status, and sync warnings (including mid-reindex cap degradation).",
-    {},
-    async () => {
+    "List OKF bundles with metadata and index status. In registry mode: paginated (limit/cursor), no DO/R2 fan-out; omits warnings/license/okf_version.",
+    {
+      limit: z.number().int().positive().max(100).optional(),
+      cursor: z.string().optional(),
+    },
+    async (args) => {
       try {
-        return jsonToolResult(await service.listBundles(getPrincipal()));
+        return jsonToolResult(
+          await service.listBundles(getPrincipal(), args),
+        );
       } catch (e) {
         return errorToolResult(e);
       }
@@ -283,6 +288,132 @@ export function registerOkfTools(
     async (args) => {
       try {
         return jsonToolResult(await service.discardDraft(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  // --- Registry lifecycle (require REGISTRY_DB) ---
+
+  server.tool(
+    "create_bundle",
+    "Create a private bundle owned by the caller (registry mode). Returns the server-allocated pb- id.",
+    {
+      title: z.string().optional(),
+      description: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.createBundle(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "update_bundle",
+    "Update bundle metadata (title, description, direct_write). Requires manage.",
+    {
+      bundle: z.string(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      direct_write: z.boolean().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.updateBundle(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "delete_bundle",
+    "Soft-delete a bundle (status=deleting). confirm must equal the resolved bundle id.",
+    {
+      bundle: z.string(),
+      confirm: z.string(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.deleteBundle(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "share_bundle",
+    "Grant a role (reader|contributor|editor) on a bundle to another account sub. Requires manage.",
+    {
+      bundle: z.string(),
+      sub: z.string(),
+      role: z.enum(["reader", "contributor", "editor"]),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.shareBundle(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "revoke_bundle_access",
+    "Revoke a member's access. Cannot revoke the owner. Requires manage.",
+    {
+      bundle: z.string(),
+      sub: z.string(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(
+          await service.revokeBundleAccess(getPrincipal(), args),
+        );
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "list_bundle_members",
+    "List members of a bundle. Requires manage or editor.",
+    {
+      bundle: z.string(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(
+          await service.listBundleMembers(getPrincipal(), args),
+        );
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "admin_create_catalog_bundle",
+    "Create a public or shared catalog bundle (okf:admin). id must not start with pb-.",
+    {
+      id: z.string(),
+      visibility: z.enum(["public", "shared"]),
+      required_scope: z.string().optional(),
+      title: z.string().optional(),
+      description: z.string().optional(),
+      direct_write: z.boolean().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(
+          await service.adminCreateCatalogBundle(getPrincipal(), args),
+        );
       } catch (e) {
         return errorToolResult(e);
       }
