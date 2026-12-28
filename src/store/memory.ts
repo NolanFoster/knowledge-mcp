@@ -250,6 +250,9 @@ export class MemoryBundleStore implements BundleStore {
     if (filter.kind) {
       items = items.filter((f) => f.kind === filter.kind);
     }
+    if (filter.submitted_by) {
+      items = items.filter((f) => f.submitted_by === filter.submitted_by);
+    }
     items.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
     const limit = filter.limit ?? 50;
     const offset = filter.cursor ? Number(filter.cursor) || 0 : 0;

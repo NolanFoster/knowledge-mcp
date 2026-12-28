@@ -18,9 +18,26 @@ import {
   DEFAULT_CAPS,
   capsFromEnv,
 } from "../okf/index.js";
-import { authorize, type Principal, AuthError } from "../auth/index.js";
+import { type Principal, AuthError } from "../auth/index.js";
+import {
+  authorizeBundle,
+  isAccountPrincipal,
+} from "../auth/bundle-authorize.js";
 import type { BundleIndexClient } from "../indexing/client.js";
 import type { BundleStore } from "../store/types.js";
+import {
+  StaticDirectory,
+  type AuthorizedRuntime,
+  type BundleDirectory,
+  type RegistryDirectory,
+} from "../registry/directory.js";
+import {
+  BundleLifecycle,
+  checkFeedbackRateLimit,
+  LifecycleError,
+} from "../registry/lifecycle.js";
+import type { BundleAction, RegistryEnvConfig } from "../registry/types.js";
+import type { RegistryD1Database } from "../registry/d1.js";
 import {
   PreconditionFailedError,
   FEEDBACK_BOUNDS,
@@ -39,7 +56,12 @@ export interface BundleRuntime {
 }
 
 export interface KnowledgeServiceOptions {
-  bundles: Map<string, BundleRuntime>;
+  /** Legacy static map; wrapped in StaticDirectory when `directory` is omitted. */
+  bundles?: Map<string, BundleRuntime>;
+  directory?: BundleDirectory;
+  /** Registry D1 + config enable lifecycle tools and feedback rate limiting. */
+  registryDb?: RegistryD1Database;
+  registryConfig?: RegistryEnvConfig;
   caps?: OkfCaps;
   nowMs?: number;
   /** Actor string for generated.by */
@@ -49,33 +71,98 @@ export interface KnowledgeServiceOptions {
 }
 
 export class KnowledgeService {
-  private readonly bundles: Map<string, BundleRuntime>;
+  private readonly directory: BundleDirectory;
   private readonly caps: OkfCaps;
-  private nowMs: number;
+  private readonly fixedNowMs?: number;
   private readonly actor: string;
   private readonly feedbackAuditPageSize: number;
+  private readonly lifecycle: BundleLifecycle | null;
+  private readonly registryDb: RegistryD1Database | null;
+  private readonly registryConfig: RegistryEnvConfig | null;
 
   constructor(opts: KnowledgeServiceOptions) {
-    this.bundles = opts.bundles;
+    if (opts.directory) {
+      this.directory = opts.directory;
+    } else if (opts.bundles) {
+      this.directory = new StaticDirectory(opts.bundles);
+    } else {
+      throw new Error("KnowledgeService requires bundles or directory");
+    }
     this.caps = opts.caps ?? DEFAULT_CAPS;
-    this.nowMs = opts.nowMs ?? Date.now();
+    this.fixedNowMs = opts.nowMs;
     this.actor = opts.actor ?? "knowledge-mcp/0.3.0";
     this.feedbackAuditPageSize = opts.feedbackAuditPageSize ?? 500;
+    this.registryDb = opts.registryDb ?? null;
+    this.registryConfig = opts.registryConfig ?? null;
+    if (
+      this.directory.mode === "registry" &&
+      this.registryDb &&
+      this.registryConfig
+    ) {
+      this.lifecycle = new BundleLifecycle(
+        this.registryDb,
+        this.directory as RegistryDirectory,
+        (this.directory as RegistryDirectory).store,
+        this.registryConfig,
+        () => this.nowMs,
+      );
+    } else {
+      this.lifecycle = null;
+    }
   }
 
-  private rt(bundleId: string): BundleRuntime {
-    const b = this.bundles.get(bundleId);
-    if (!b) throw new Error(`unknown bundle: ${bundleId}`);
-    return b;
+  /** A service lives as long as its MCP session, so read the clock on each use. */
+  private get nowMs(): number {
+    return this.fixedNowMs ?? Date.now();
   }
 
-  async listBundles(principal: Principal) {
-    const out = [];
-    for (const [id, rt] of this.bundles) {
-      authorize(principal, id, "read");
+  get mode(): "legacy" | "registry" {
+    return this.directory.mode;
+  }
+
+  private async rt(
+    principal: Principal,
+    bundleArg: string,
+    action: BundleAction,
+  ): Promise<AuthorizedRuntime> {
+    return this.directory.resolve(principal, bundleArg, action);
+  }
+
+  private async maybeCacheIndex(
+    rt: AuthorizedRuntime,
+  ): Promise<void> {
+    if (this.directory.mode !== "registry") return;
+    try {
       const state = await rt.index.getSyncState();
+      await (this.directory as RegistryDirectory).cacheIndexState(
+        rt.id,
+        rt.generation,
+        state.status,
+        state.revision ?? "",
+      );
+    } catch {
+      // informational cache only
+    }
+  }
+
+  async listBundles(
+    principal: Principal,
+    opts?: { limit?: number; cursor?: string },
+  ) {
+    if (this.directory.mode === "registry") {
+      return this.directory.listBundles(principal, opts);
+    }
+
+    // Legacy: enrich with index.md frontmatter (unchanged response shape).
+    const listed = await this.directory.listBundles(principal);
+    const out = [];
+    for (const item of listed.bundles) {
+      const id = String((item as { id: string }).id);
+      const entry = (this.directory as StaticDirectory).getEntry(id);
+      if (!entry) continue;
+      const state = await entry.index.getSyncState();
       let meta: Record<string, unknown> = {};
-      const indexFile = await rt.store.getFile(id, "index.md");
+      const indexFile = await entry.store.getFile(id, "index.md");
       if (indexFile?.text) {
         const fm = parseFrontmatter(indexFile.text);
         if (fm.data) meta = fm.data;
@@ -103,25 +190,25 @@ export class KnowledgeService {
       current_only?: boolean;
     },
   ) {
-    authorize(principal, args.bundle, "read");
-    const rt = this.rt(args.bundle);
-    return rt.index.search(args.query, {
+    const rt = await this.rt(principal, args.bundle, "read");
+    const result = await rt.index.search(args.query, {
       limit: args.limit,
       currentOnly: args.current_only,
     });
+    await this.maybeCacheIndex(rt);
+    return result;
   }
 
   async readConcept(
     principal: Principal,
     args: { bundle: string; id: string },
   ) {
-    authorize(principal, args.bundle, "read");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "read");
     const row = await rt.index.getConcept(args.id);
     if (!row) throw new Error(`concept not found: ${args.id}`);
 
     const path = String(row.path);
-    const file = await rt.store.getFile(args.bundle, path);
+    const file = await rt.store.getFile(rt.id, path);
     const content = file?.text ?? String(row.body ?? "");
     const edges = await rt.index.listEdges(String(row.id));
     const attestation =
@@ -163,8 +250,7 @@ export class KnowledgeService {
       token_budget?: number;
     },
   ) {
-    authorize(principal, args.bundle, "read");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "read");
     const hops = Math.min(Math.max(args.hops ?? 1, 1), 3);
     const maxNodes = args.max_nodes ?? 50;
     const tokenBudget = args.token_budget ?? 8000;
@@ -251,8 +337,7 @@ export class KnowledgeService {
       cursor?: string;
     },
   ) {
-    authorize(principal, args.bundle, "audit");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "audit");
     const state = await rt.index.getSyncState();
     const checks = new Set(
       args.checks ?? [
@@ -282,7 +367,7 @@ export class KnowledgeService {
       lowerMap.set(low, list);
     }
 
-    const summary = {
+    const summary: Record<string, unknown> = {
       files: files.length,
       concepts: concepts.length,
       index_status: state.status,
@@ -344,14 +429,14 @@ export class KnowledgeService {
       const mdPaths = [
         ...new Set([
           ...files.map((f) => String(f.path)).filter((p) => p.endsWith(".md")),
-          ...(await rt.store.listFiles(args.bundle)).filter((p) =>
+          ...(await rt.store.listFiles(rt.id)).filter((p) =>
             p.endsWith(".md"),
           ),
         ]),
       ];
       for (const p of mdPaths) {
         if (isReservedBasename(p)) continue;
-        const file = await rt.store.getFile(args.bundle, p);
+        const file = await rt.store.getFile(rt.id, p);
         if (!file?.text) continue;
         const analyzed = analyzeMarkdownFile(p, file.text, this.caps, this.nowMs);
         if (analyzed.parse.hasDuplicateKeys) {
@@ -436,7 +521,7 @@ export class KnowledgeService {
         if (Number(f.reserved) === 1) continue;
         const p = String(f.path);
         if (!p.endsWith(".md")) continue;
-        const file = await rt.store.getFile(args.bundle, p);
+        const file = await rt.store.getFile(rt.id, p);
         if (!file?.text) continue;
         const analyzed = analyzeMarkdownFile(p, file.text, this.caps, this.nowMs);
         if (analyzed.concept) {
@@ -451,26 +536,43 @@ export class KnowledgeService {
     }
 
     if (checks.has("feedback") && rt.store.listFeedback) {
-      let cursor: string | undefined;
-      do {
-        const page = await rt.store.listFeedback(args.bundle, {
-          status: "open",
-          limit: this.feedbackAuditPageSize,
-          cursor,
-        });
-        for (const item of page.items) {
-          findings.push({
-            check: "feedback",
-            severity: "info",
-            feedback_id: item.id,
-            kind: item.kind,
-            path: item.path ?? null,
-            concept_id: item.concept_id ?? null,
-            summary: wrapUntrusted(item.summary),
-          });
+      // Registry mode: feedback check requires feedback_review; otherwise skip.
+      let includeFeedback = true;
+      if (this.directory.mode === "registry") {
+        const decision = authorizeBundle(
+          principal,
+          rt.row,
+          rt.memberRole,
+          "feedback_review",
+          (this.directory as RegistryDirectory).flags(),
+        );
+        if (decision !== "allow") {
+          includeFeedback = false;
+          summary.feedback_hidden = true;
         }
-        cursor = page.next_cursor ?? undefined;
-      } while (cursor);
+      }
+      if (includeFeedback) {
+        let cursor: string | undefined;
+        do {
+          const page = await rt.store.listFeedback(rt.id, {
+            status: "open",
+            limit: this.feedbackAuditPageSize,
+            cursor,
+          });
+          for (const item of page.items) {
+            findings.push({
+              check: "feedback",
+              severity: "info",
+              feedback_id: item.id,
+              kind: item.kind,
+              path: item.path ?? null,
+              concept_id: item.concept_id ?? null,
+              summary: wrapUntrusted(item.summary),
+            });
+          }
+          cursor = page.next_cursor ?? undefined;
+        } while (cursor);
+      }
     }
 
     // Pagination
@@ -499,8 +601,8 @@ export class KnowledgeService {
       direct?: boolean;
     },
   ) {
-    authorize(principal, args.bundle, "propose");
-    const rt = this.rt(args.bundle);
+    // Resolve with propose first; if direct write would happen, also require write.
+    let rt = await this.rt(principal, args.bundle, "propose");
     const path = guardBundlePath(args.path);
 
     if (!args.sources || args.sources.length === 0) {
@@ -546,21 +648,28 @@ export class KnowledgeService {
       };
     }
 
-    const direct = args.direct || rt.directWrite;
+    const wantsDirect = args.direct || rt.directWrite;
+    if (wantsDirect) {
+      // Direct write additionally requires write permission (6.4).
+      rt = await this.rt(principal, args.bundle, "write");
+    }
+    const direct = wantsDirect;
     if (direct) {
-      return rt.index.writeThrough({
+      const result = await rt.index.writeThrough({
         path,
         content,
         ifMatch: null,
         logKind: "Creation",
       });
+      await this.maybeCacheIndex(rt);
+      return result;
     }
 
     if (!rt.store.openProposal) {
       throw new Error("store does not support proposals");
     }
-    const live = await rt.store.headFile(args.bundle, path);
-    const proposal = await rt.store.openProposal(args.bundle);
+    const live = await rt.store.headFile(rt.id, path);
+    const proposal = await rt.store.openProposal(rt.id);
     const put = await proposal.putDraft(path, bodyBytes, {
       baseEtag: live?.etag ?? null,
     });
@@ -591,8 +700,18 @@ export class KnowledgeService {
       direct?: boolean;
     },
   ) {
-    authorize(principal, args.bundle, "write");
-    const rt = this.rt(args.bundle);
+    // Peek direct_write via propose (or write when direct). Legacy: write always.
+    let rt: AuthorizedRuntime;
+    if (this.directory.mode === "legacy") {
+      rt = await this.rt(principal, args.bundle, "write");
+    } else {
+      // Need row.direct_write to decide; resolve propose first then upgrade.
+      rt = await this.rt(principal, args.bundle, "propose");
+      const willDirect = args.direct || rt.directWrite;
+      if (willDirect) {
+        rt = await this.rt(principal, args.bundle, "write");
+      }
+    }
 
     if (!args.sources || args.sources.length === 0) {
       throw new Error("sources[] is required");
@@ -601,7 +720,7 @@ export class KnowledgeService {
     const row = await rt.index.getConcept(args.id);
     if (!row) throw new Error(`concept not found: ${args.id}`);
     const path = String(row.path);
-    const file = await rt.store.getFile(args.bundle, path);
+    const file = await rt.store.getFile(rt.id, path);
     if (!file?.text) throw new Error(`file missing: ${path}`);
 
     const ifMatch = args.ifMatch ?? args.base_revision ?? file.etag;
@@ -661,13 +780,14 @@ export class KnowledgeService {
         ifMatch: file.etag,
         logKind: "Update",
       });
+      await this.maybeCacheIndex(rt);
       return { ...result, diff };
     }
 
     if (!rt.store.openProposal) {
       throw new Error("store does not support proposals");
     }
-    const proposal = await rt.store.openProposal(args.bundle);
+    const proposal = await rt.store.openProposal(rt.id);
     const put = await proposal.putDraft(
       path,
       new TextEncoder().encode(content),
@@ -697,10 +817,22 @@ export class KnowledgeService {
       suggested_sources?: unknown[];
     },
   ) {
-    authorize(principal, args.bundle, "feedback");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "feedback");
     if (!rt.store.putFeedback) {
       throw new Error("store does not support feedback");
+    }
+    if (this.directory.mode === "registry") {
+      if (!isAccountPrincipal(principal)) {
+        throw new AuthError(401, "invalid_token", "account principal required");
+      }
+      if (this.registryDb && this.registryConfig) {
+        await checkFeedbackRateLimit(
+          this.registryDb,
+          principal.sub,
+          this.registryConfig.feedbackPerHour,
+          this.nowMs,
+        );
+      }
     }
     if (!FEEDBACK_KINDS.includes(args.kind)) {
       throw new Error(`invalid feedback kind: ${args.kind}`);
@@ -733,7 +865,7 @@ export class KnowledgeService {
     const id = `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
     const record: FeedbackRecord = {
       id,
-      bundle: args.bundle,
+      bundle: rt.id,
       concept_id: conceptId,
       path,
       kind: args.kind,
@@ -747,7 +879,7 @@ export class KnowledgeService {
       resolved_by: null,
       resolution_note: null,
     };
-    await rt.store.putFeedback(args.bundle, record);
+    await rt.store.putFeedback(rt.id, record);
     return {
       id: record.id,
       bundle: record.bundle,
@@ -770,39 +902,39 @@ export class KnowledgeService {
       cursor?: string;
     },
   ) {
-    authorize(principal, args.bundle, "read");
-    const rt = this.rt(args.bundle);
+    // Prefer feedback_review; fall back to read with own-items filter for accounts.
+    let rt: AuthorizedRuntime;
+    let ownOnly = false;
+    if (this.directory.mode === "registry") {
+      try {
+        rt = await this.rt(principal, args.bundle, "feedback_review");
+      } catch (e) {
+        if (e instanceof AuthError && e.code === "insufficient_scope") {
+          rt = await this.rt(principal, args.bundle, "read");
+          if (!isAccountPrincipal(principal)) {
+            throw e;
+          }
+          ownOnly = true;
+        } else {
+          throw e;
+        }
+      }
+    } else {
+      rt = await this.rt(principal, args.bundle, "read");
+    }
     if (!rt.store.listFeedback) {
       throw new Error("store does not support feedback");
     }
-    const result = await rt.store.listFeedback(args.bundle, {
+    const result = await rt.store.listFeedback(rt.id, {
       status: args.status ?? "open",
       concept_id: args.concept_id,
       kind: args.kind,
+      submitted_by: ownOnly ? principal.sub : undefined,
       limit: args.limit,
       cursor: args.cursor,
     });
     return {
-      items: result.items.map((item) => ({
-        id: item.id,
-        bundle: item.bundle,
-        concept_id: item.concept_id ?? null,
-        path: item.path ?? null,
-        kind: item.kind,
-        summary: wrapUntrusted(item.summary),
-        details:
-          item.details != null ? wrapUntrusted(item.details) : null,
-        suggested_sources: item.suggested_sources ?? null,
-        status: item.status,
-        submitted_by: item.submitted_by,
-        created_at: item.created_at,
-        resolved_at: item.resolved_at ?? null,
-        resolved_by: item.resolved_by ?? null,
-        resolution_note:
-          item.resolution_note != null
-            ? wrapUntrusted(item.resolution_note)
-            : null,
-      })),
+      items: result.items.map((item) => mapFeedbackItem(item)),
       next_cursor: result.next_cursor,
       total: result.total,
     };
@@ -816,13 +948,12 @@ export class KnowledgeService {
       resolution_note?: string;
     },
   ) {
-    authorize(principal, args.bundle, "write");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "write");
     if (!rt.store.getFeedback || !rt.store.putFeedback) {
       throw new Error("store does not support feedback");
     }
     const id = guardOpaqueId(args.feedback_id, "feedback_id");
-    const existing = await rt.store.getFeedback(args.bundle, id);
+    const existing = await rt.store.getFeedback(rt.id, id);
     if (!existing) throw new Error(`feedback not found: ${id}`);
     if (args.resolution_note != null) {
       assertUtf8Bound(
@@ -838,7 +969,7 @@ export class KnowledgeService {
       resolved_by: principal.sub,
       resolution_note: args.resolution_note ?? existing.resolution_note ?? null,
     };
-    await rt.store.putFeedback(args.bundle, updated);
+    await rt.store.putFeedback(rt.id, updated);
     return {
       id: updated.id,
       status: updated.status,
@@ -858,14 +989,15 @@ export class KnowledgeService {
       proposal_id?: string;
     },
   ) {
-    authorize(principal, args.bundle, "read");
-    const rt = this.rt(args.bundle);
+    const action: BundleAction =
+      this.directory.mode === "registry" ? "drafts_read" : "read";
+    const rt = await this.rt(principal, args.bundle, action);
     if (!rt.store.listProposals || !rt.store.openProposalById) {
       throw new Error("store does not support draft listing");
     }
 
     if (args.proposal_id == null) {
-      const proposals = await rt.store.listProposals(args.bundle);
+      const proposals = await rt.store.listProposals(rt.id);
       return {
         drafts: proposals.map((p) => ({
           proposal_id: p.proposalId,
@@ -876,14 +1008,14 @@ export class KnowledgeService {
     }
 
     const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
-    const handle = await rt.store.openProposalById(args.bundle, proposalId);
+    const handle = await rt.store.openProposalById(rt.id, proposalId);
     if (!handle) throw new Error(`draft not found: ${proposalId}`);
     const paths = await handle.listDrafts();
     const files = [];
     for (const p of paths) {
       const draft = await handle.getDraft(p);
       if (!draft?.text) continue;
-      const live = await rt.store.getFile(args.bundle, p);
+      const live = await rt.store.getFile(rt.id, p);
       const liveText = live?.text ?? "";
       files.push({
         path: p,
@@ -911,8 +1043,7 @@ export class KnowledgeService {
       promote_status?: "current" | "draft";
     },
   ) {
-    authorize(principal, args.bundle, "write");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "write");
     if (
       !rt.store.openProposalById ||
       !rt.store.deleteProposal
@@ -921,7 +1052,7 @@ export class KnowledgeService {
     }
 
     const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
-    const handle = await rt.store.openProposalById(args.bundle, proposalId);
+    const handle = await rt.store.openProposalById(rt.id, proposalId);
     if (!handle) throw new Error(`draft not found: ${proposalId}`);
 
     const allPaths = await handle.listDrafts();
@@ -968,7 +1099,7 @@ export class KnowledgeService {
         );
       }
 
-      const live = await rt.store.getFile(args.bundle, path);
+      const live = await rt.store.getFile(rt.id, path);
       const baseMeta = await handle.getDraftBase(path);
       const ifMatch = resolveApplyIfMatch(path, live?.etag ?? null, {
         explicitIfMatch: args.ifMatch,
@@ -983,7 +1114,7 @@ export class KnowledgeService {
       });
 
       // Only delete the staged draft after a successful write-through.
-      await rt.store.deleteProposal(args.bundle, proposalId, path);
+      await rt.store.deleteProposal(rt.id, proposalId, path);
       applied.push({
         path: result.path,
         etag: result.etag,
@@ -993,14 +1124,15 @@ export class KnowledgeService {
     }
 
     // If the proposal is now empty, remove its directory/prefix.
-    const remaining = await rt.store.openProposalById(args.bundle, proposalId);
+    const remaining = await rt.store.openProposalById(rt.id, proposalId);
     if (remaining) {
       const left = await remaining.listDrafts();
       if (left.length === 0) {
-        await rt.store.deleteProposal(args.bundle, proposalId);
+        await rt.store.deleteProposal(rt.id, proposalId);
       }
     }
 
+    await this.maybeCacheIndex(rt);
     return {
       proposal_id: proposalId,
       applied,
@@ -1015,20 +1147,15 @@ export class KnowledgeService {
       path?: string;
     },
   ) {
-    authorize(principal, args.bundle, "write");
-    const rt = this.rt(args.bundle);
+    const rt = await this.rt(principal, args.bundle, "write");
     if (!rt.store.deleteProposal || !rt.store.openProposalById) {
       throw new Error("store does not support discarding drafts");
     }
     const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
-    const existing = await rt.store.openProposalById(args.bundle, proposalId);
+    const existing = await rt.store.openProposalById(rt.id, proposalId);
     if (!existing) throw new Error(`draft not found: ${proposalId}`);
     const path = args.path != null ? guardBundlePath(args.path) : undefined;
-    const result = await rt.store.deleteProposal(
-      args.bundle,
-      proposalId,
-      path,
-    );
+    const result = await rt.store.deleteProposal(rt.id, proposalId, path);
     return {
       proposal_id: proposalId,
       deleted: result.deleted,
@@ -1041,10 +1168,9 @@ export class KnowledgeService {
     uri: string,
   ): Promise<{ uri: string; text: string; mimeType: string }> {
     const parsed = parseOkfUri(uri);
-    authorize(principal, parsed.bundle, "read");
     const path = guardBundlePath(parsed.path);
-    const rt = this.rt(parsed.bundle);
-    const file = await rt.store.getFile(parsed.bundle, path);
+    const rt = await this.rt(principal, parsed.bundle, "read");
+    const file = await rt.store.getFile(rt.id, path);
     if (!file?.text) throw new Error(`not found: ${uri}`);
     return {
       uri,
@@ -1052,6 +1178,99 @@ export class KnowledgeService {
       text: wrapUntrusted(file.text),
     };
   }
+
+  // --- Registry lifecycle tools (no-ops / errors in legacy mode) ---
+
+  private requireLifecycle(): BundleLifecycle {
+    if (!this.lifecycle) {
+      throw new LifecycleError(
+        "registry_required",
+        "bundle lifecycle tools require REGISTRY_DB",
+        501,
+      );
+    }
+    return this.lifecycle;
+  }
+
+  createBundle(
+    principal: Principal,
+    args: { title?: string; description?: string },
+  ) {
+    return this.requireLifecycle().createBundle(principal, args);
+  }
+
+  updateBundle(
+    principal: Principal,
+    args: {
+      bundle: string;
+      title?: string;
+      description?: string;
+      direct_write?: boolean;
+    },
+  ) {
+    return this.requireLifecycle().updateBundle(principal, args);
+  }
+
+  deleteBundle(
+    principal: Principal,
+    args: { bundle: string; confirm: string },
+  ) {
+    return this.requireLifecycle().deleteBundle(principal, args);
+  }
+
+  shareBundle(
+    principal: Principal,
+    args: { bundle: string; sub: string; role: string },
+  ) {
+    return this.requireLifecycle().shareBundle(principal, args);
+  }
+
+  revokeBundleAccess(
+    principal: Principal,
+    args: { bundle: string; sub: string },
+  ) {
+    return this.requireLifecycle().revokeBundleAccess(principal, args);
+  }
+
+  listBundleMembers(principal: Principal, args: { bundle: string }) {
+    return this.requireLifecycle().listBundleMembers(principal, args);
+  }
+
+  adminCreateCatalogBundle(
+    principal: Principal,
+    args: {
+      id: string;
+      visibility: "public" | "shared";
+      required_scope?: string;
+      title?: string;
+      description?: string;
+      direct_write?: boolean;
+    },
+  ) {
+    return this.requireLifecycle().adminCreateCatalogBundle(principal, args);
+  }
+}
+
+function mapFeedbackItem(item: FeedbackRecord) {
+  return {
+    id: item.id,
+    bundle: item.bundle,
+    concept_id: item.concept_id ?? null,
+    path: item.path ?? null,
+    kind: item.kind,
+    summary: wrapUntrusted(item.summary),
+    details: item.details != null ? wrapUntrusted(item.details) : null,
+    suggested_sources: item.suggested_sources ?? null,
+    status: item.status,
+    submitted_by: item.submitted_by,
+    created_at: item.created_at,
+    resolved_at: item.resolved_at ?? null,
+    resolved_by: item.resolved_by ?? null,
+    resolution_note:
+      item.resolution_note != null
+        ? wrapUntrusted(item.resolution_note)
+        : null,
+  };
 }
 
 function assertUtf8Bound(label: string, value: string, maxBytes: number): void {
@@ -1143,6 +1362,12 @@ export function jsonToolResult(data: unknown, isError = false) {
 
 export function errorToolResult(err: unknown) {
   if (err instanceof AuthError) {
+    return jsonToolResult(
+      { error: err.code, message: err.message, status: err.status },
+      true,
+    );
+  }
+  if (err instanceof LifecycleError) {
     return jsonToolResult(
       { error: err.code, message: err.message, status: err.status },
       true,

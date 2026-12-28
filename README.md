@@ -18,19 +18,22 @@ Standalone **OKF v0.3** MCP server. Index Markdown knowledge bundles, search wit
 
 | Tool | Purpose |
 | --- | --- |
-| `list_bundles` | Bundle metadata, index status, sync warnings |
+| `list_bundles` | Bundle metadata + index status (registry: paginated `limit`/`cursor`) |
 | `search_knowledge` | Ranked FTS5 snippets, trust tier, freshness, `current_only` |
 | `read_concept` | Full Markdown in untrusted delimiters + links + attestation metadata |
 | `traverse_graph` | Hop-limited graph walk with cycle detection and caps |
-| `audit_bundle` | Summary counts + paginated findings (includes open `feedback` by default) |
+| `audit_bundle` | Summary counts + paginated findings (`feedback` check needs `feedback_review` in registry mode) |
 | `propose_concept` | Validate, require `sources[]`, stage draft (or direct write) |
 | `revise_concept` | Lossless `frontmatter_patch` + body patch, `ifMatch`, dry-run diff |
-| `submit_feedback` | Report stale/inaccurate/missing/contradiction feedback (stored outside the live bundle) |
-| `list_feedback` | List open/resolved feedback with filters and pagination |
-| `resolve_feedback` | Mark feedback resolved (`okf:write`) |
+| `submit_feedback` | Report feedback (account principals only in registry mode; D1 rate-limited) |
+| `list_feedback` | List feedback; registry readers without review see only their own items |
+| `resolve_feedback` | Mark feedback resolved |
 | `list_drafts` | List staged proposals; pass `proposal_id` for content + unified diff |
 | `apply_draft` | Promote a staged proposal via write-through (`promote_status` defaults to `current`) |
 | `discard_draft` | Delete a staged proposal without touching the live bundle |
+| `create_bundle` / `update_bundle` / `delete_bundle` | Private bundle lifecycle (registry) |
+| `share_bundle` / `revoke_bundle_access` / `list_bundle_members` | Membership (registry) |
+| `admin_create_catalog_bundle` | Operator catalog create (registry, `okf:admin`) |
 
 Resources: `okf://<bundle>/<path>` (same path guard, auth, and untrusted wrapping as tools).
 
@@ -67,32 +70,82 @@ npx wrangler queues create okf-dirty-paths
 npm run deploy
 ```
 
-Set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>` with a token that has `okf:write`. Each bundle's index lives in its own `BundleIndexDO` (Durable Object SQLite); writes and reindex chunks for a bundle run one at a time through that object. Bundles listed in `OKF_DIRECT_WRITE_BUNDLES` accept `direct: true` writes; everything else is staged as drafts.
+### Legacy mode (default)
+
+Without a `REGISTRY_DB` D1 binding, behavior is unchanged: set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>` with a token that has `okf:write`. Each bundle's index lives in its own `BundleIndexDO`; bundles listed in `OKF_DIRECT_WRITE_BUNDLES` accept `direct: true` writes.
+
+Local **stdio** (`npm run stdio -- --bundle id=path`) is unaffected by registry mode.
+
+### Registry mode (multi-tenant)
+
+Bind D1 as `REGISTRY_DB` (see commented block in `wrangler.jsonc`), apply migrations, and configure OAuth. Registry mode **requires** `OAUTH_JWKS_URL`, `OAUTH_ISSUER`, and `OAUTH_AUDIENCE` (fail-closed `500 registry_misconfigured` otherwise). D1 is the source of truth for existence, visibility, ownership, membership, and generation; `OKF_BUNDLE_IDS` is only the seed list for import.
+
+```bash
+npx wrangler d1 create okf-registry
+# uncomment d1_databases + triggers.crons in wrangler.jsonc
+npx wrangler d1 migrations apply okf-registry --remote
+npm run deploy
+# seed imported catalog rows (okf:admin):
+curl -X POST "$HOST/admin/registry/import" -H "Authorization: Bearer $TOKEN"
+```
+
+Until import runs, the registry is empty (all bundles hidden).
+
+| Visibility | Who can see content |
+| --- | --- |
+| `public` | Callers with a base read scope (`mcp:okf`, `okf:read`, `okf:write`, `mcp:all`); non-account only if `OKF_PUBLIC_ANONYMOUS_READ=true` |
+| `shared` | Callers who satisfy `required_scope`, hold a per-bundle/`okf:catalog:*` scope, are members, or `okf:admin` |
+| `private` | Owner and `bundle_members` only (no scope grants access; optional `OKF_ADMIN_PRIVATE_READ` for admin read/audit) |
+
+A role never exceeds the token it is used with. Owners and members need a read scope to read, `okf:feedback` or `okf:write` to submit feedback, and `okf:write` to propose, write, manage or delete; `create_bundle` needs `okf:write`, `okf:bundles:create` or `okf:admin`. `mcp:okf` and `mcp:all` carry the full role.
+
+Lifecycle MCP tools (registry only): `create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`. Cron (`*/10 * * * *`) purges `deleting` rows after `purge_after` and stuck `provisioning` rows older than 1 hour.
+
+`list_bundles` in registry mode is a single D1 query (limit/cursor; max 100) and does **not** return live `warnings` / `license` / `okf_version` (avoids DO/R2 fan-out).
+
+#### Migrating from `OKF_BUNDLE_IDS`
+
+1. Enable `REGISTRY_DB` + OAuth env vars; deploy.
+2. `POST /admin/registry/import` with `okf:admin` — inserts each `OKF_BUNDLE_IDS` entry with `legacy_write=1`, visibility from `OKF_LEGACY_IMPORT_VISIBILITY` (default `shared`), `required_scope` from `OKF_LEGACY_IMPORT_REQUIRED_SCOPE` (default `okf:read`), and `direct_write` from `OKF_DIRECT_WRITE_BUNDLES`.
+3. Imported rows keep legacy-equivalent write/feedback for `okf:write` / `mcp:okf` via `legacy_write`. Gateway tokens retain read on imported shared bundles with `required_scope=okf:read`.
 
 ### Auth
 
 | Mode | Env | Behavior |
 | --- | --- | --- |
-| Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write` |
-| Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` so callers can `submit_feedback` without full write access |
-| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, optional `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; every request needs a valid bearer token |
+| Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write`. No effect on writes/feedback in registry mode. |
+| Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` in legacy/static-token mode only |
+| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode |
 
-**Bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**.
+**In legacy mode, bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**. It also works in registry mode, where it limits who can sign in at all.
 
-Scopes:
+Scopes (legacy):
 
 | Scope | Grants |
 | --- | --- |
 | `mcp:okf` / `okf:read` | Read tools, `list_feedback`, `list_drafts`, `audit_bundle` |
-| `okf:write` | `propose_concept`, `revise_concept`, `apply_draft`, `discard_draft`, `resolve_feedback`, `/admin/reindex`, and feedback submission |
-| `okf:feedback` | `submit_feedback` only (OAuth); also granted by `OKF_ALLOW_FEEDBACK=true` in static-token mode |
-| `mcp:okf` | Also permits `submit_feedback` in OAuth mode (feedback is outside the live bundle) |
+| `okf:write` | Writes, drafts, resolve feedback, `/admin/reindex`, feedback |
+| `okf:feedback` | `submit_feedback` only |
+| `mcp:all` | Base read in registry mode; satisfies `required_scope` values `mcp:okf` and `okf:read` |
+
+Additional registry scopes: `okf:admin`, `okf:catalog:read`, `okf:catalog:write`, `okf:bundles:create` (when `OKF_REQUIRE_CREATE_SCOPE=true`), and per-bundle `okf:bundle:<id>:<read\|feedback\|propose\|write>`.
+
+| Registry env | Default | Purpose |
+| --- | --- | --- |
+| `OKF_PUBLIC_ANONYMOUS_READ` | `false` | Non-account read of public bundles |
+| `OKF_ADMIN_PRIVATE_READ` | `false` | `okf:admin` may read private bundles |
+| `OKF_REQUIRE_CREATE_SCOPE` | `false` | Require `okf:bundles:create` for `create_bundle` |
+| `OKF_DEFAULT_MAX_PRIVATE_BUNDLES` | `10` | Per-account private quota |
+| `OKF_DEFAULT_MAX_MEMBERS_PER_BUNDLE` | `50` | Member cap (includes owner) |
+| `OKF_FEEDBACK_PER_HOUR` | `30` | D1-backed feedback rate limit |
+| `OKF_LEGACY_IMPORT_VISIBILITY` | `shared` | Import visibility |
+| `OKF_LEGACY_IMPORT_REQUIRED_SCOPE` | `okf:read` | Import `required_scope` |
 
 With no auth configured (local development only) access is anonymous and read-only unless `OKF_ALLOW_WRITES=true` and/or `OKF_ALLOW_FEEDBACK=true`.
 
-Tools run as the principal that opened the MCP session. A session can only be continued by the same subject with at least the scopes it was opened with; anything else gets **403**.
+Tools run as the principal that opened the MCP session. A session can only be continued by the same subject with at least the scopes it was opened with; anything else gets **403**. Bundle membership is re-read from D1 on every call (revocation is immediate).
 
-RFC 9728 metadata: `GET /.well-known/oauth-protected-resource` (`scopes_supported` includes `okf:feedback`). Missing or invalid tokens return **401** and insufficient scope returns **403**, both with `WWW-Authenticate`; set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
+RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or invalid tokens return **401** and insufficient scope returns **403**, both with `WWW-Authenticate`; set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
 
 ### Size caps
 

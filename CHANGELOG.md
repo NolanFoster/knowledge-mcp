@@ -9,21 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Feedback reporting tools: `submit_feedback`, `list_feedback`, `resolve_feedback` (records stored outside the live bundle as `_feedback/` / `.okf-feedback/`)
-- Draft lifecycle tools: `list_drafts`, `apply_draft`, `discard_draft` (staged under `_drafts/` / `.okf-drafts/`)
-- `audit_bundle` default checks include `feedback` (open items surfaced as findings with untrusted-wrapped summaries)
-- OAuth scope `okf:feedback` (advertised in RFC 9728 `scopes_supported`); static-token env `OKF_ALLOW_FEEDBACK` for feedback without full write access
+- Multi-tenant registry mode via optional D1 `REGISTRY_DB`: private/shared/public bundles, membership roles, paginated `list_bundles`, lazy `BundleIndexDO` creation, generation-checked queue consumer, cron purge, and MCP lifecycle tools (`create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`)
+- `POST /admin/registry/import` to seed `OKF_BUNDLE_IDS` into the registry with `legacy_write=1`
+- D1 `feedback_rate` fixed-window rate limiting for `submit_feedback` in registry mode
+- `BundleIndexDO.destroy()` tombstone + generation checks on mutating RPCs
+- `guardBundleId()` on every R2 method that interpolates a bundle id
+
+### Changed
+
+- Registry-mode `audit_bundle` feedback check requires `feedback_review` (otherwise `summary.feedback_hidden = true`)
+- Registry-mode `list_feedback` falls back to own-items for account callers with read but not `feedback_review`
+- Legacy Worker (no `REGISTRY_DB`) and local stdio behavior unchanged
 
 ### Fixed
 
+- Registry lifecycle and rate-limit timestamps use the current time instead of the time the MCP session started
+- `list_feedback` own-items fallback covers all records, not only the first 50
 - Protected resource metadata is also served at `/.well-known/oauth-protected-resource/mcp`, and unknown paths return 404 instead of a 200 text page that clients could mistake for OAuth metadata
 - JWKS can be fetched from an issuer on the same Cloudflare account (`global_fetch_strictly_public`)
 
 ### Security
 
 - `OKF_ALLOWED_SUBJECTS` limits OAuth access to listed token subjects
-- Feedback submission requires `okf:write`, `mcp:okf`, or `okf:feedback` (OAuth) / `OKF_ALLOW_WRITES` or `OKF_ALLOW_FEEDBACK` (static token); resolving feedback still needs `okf:write`
-- Feedback and draft FS paths use the same symlink/ancestor `realpath` guards as live bundle writes
+- Registry mode: a token's scopes now limit what its owner or member role can do, so a read-only connection cannot change, share or delete private bundles
+- Registry mode: access is re-read from D1 on every call; it was cached for the whole MCP session, so revoked members kept access
+- No scope grants private content access except `okf:admin` with `OKF_ADMIN_PRIVATE_READ=true`
+- Hidden denials are indistinguishable from unknown bundles; authorization precedes DO stub creation
+- Reserved subs (`anonymous`, `gateway`, `unknown`) cannot be OAuth account identities or share targets
 
 ## [0.3.0] — 2026-12-27
 
