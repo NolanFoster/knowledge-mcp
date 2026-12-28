@@ -32,10 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `OKF_ALLOWED_SUBJECTS` limits OAuth access to listed token subjects
 - Registry mode: a token's scopes now limit what its owner or member role can do, so a read-only connection cannot change, share or delete private bundles
-- Registry mode: access is re-read from D1 on every call; it was cached for the whole MCP session, so revoked members kept access
 - No scope grants private content access except `okf:admin` with `OKF_ADMIN_PRIVATE_READ=true`
 - Hidden denials are indistinguishable from unknown bundles; authorization precedes DO stub creation
 - Reserved subs (`anonymous`, `gateway`, `unknown`) cannot be OAuth account identities or share targets
+- `RegistryDirectory.resolve()` does not memoize across tool calls in a session, so revoke, role downgrade, suspend, and delete take effect on the next call
 
 ## [0.3.0] — 2026-12-27
 

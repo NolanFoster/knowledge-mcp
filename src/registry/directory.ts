@@ -257,13 +257,19 @@ export class RegistryDirectory implements BundleDirectory {
     return { row, memberRole };
   }
 
+  /**
+   * Authorize + resolve a bundle for one tool call.
+   *
+   * Intentionally not memoized across calls: KnowledgeMcp.init() constructs one
+   * RegistryDirectory per MCP session, so caching would keep revoked members and
+   * suspended/deleted bundles accessible until the session ended. Every resolve()
+   * re-reads bundle status and membership/ownership from D1.
+   */
   async resolve(
     principal: Principal,
     bundleArg: string,
     action: BundleAction,
   ): Promise<AuthorizedRuntime> {
-    // Not cached: a directory lives as long as its MCP session, and revoked access
-    // must stop at the next call.
     let row: BundleRow | null;
     let memberRole: MemberRole | null;
     try {
