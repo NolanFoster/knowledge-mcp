@@ -26,6 +26,7 @@ export interface BundleIndexRpc {
     generation?: number,
   ): Promise<{ outgoing: IndexRow[]; incoming: IndexRow[] }>;
   listConcepts(bundleId: string, generation?: number): Promise<IndexRow[]>;
+  listSummaries(bundleId: string, generation?: number): Promise<IndexRow[]>;
   listIndexedFiles(bundleId: string, generation?: number): Promise<IndexRow[]>;
   listInternalEdges(bundleId: string, generation?: number): Promise<IndexRow[]>;
   writeThrough(
@@ -71,6 +72,10 @@ export class DurableObjectIndexClient implements BundleIndexClient {
 
   listEdges(conceptId: string) {
     return this.stub.listEdges(this.bundleId, conceptId, this.generation);
+  }
+
+  listSummaries() {
+    return this.stub.listSummaries(this.bundleId, this.generation);
   }
 
   listConcepts() {

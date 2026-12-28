@@ -99,6 +99,7 @@ describe("DurableObjectIndexClient (Worker issue 2)", () => {
       getConcept: async (id, c) => (check(id, "getConcept"), core.getConcept(c)),
       listEdges: async (id, c) => (check(id, "listEdges"), core.listEdges(c)),
       listConcepts: async (id) => (check(id, "listConcepts"), core.listConcepts()),
+      listSummaries: async (id) => (check(id, "listSummaries"), core.listSummaries()),
       listIndexedFiles: async (id) => (check(id, "listIndexedFiles"), core.listIndexedFiles()),
       listInternalEdges: async (id) => (check(id, "listInternalEdges"), core.listInternalEdges()),
       writeThrough: async (id, req) => (check(id, "writeThrough"), core.writeThrough(req)),

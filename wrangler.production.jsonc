@@ -1,6 +1,6 @@
 // Config of the hosted instance, used by Cloudflare Workers Builds and for manual deploys:
 //   npx wrangler deploy -c wrangler.production.jsonc
-// It is wrangler.jsonc plus the registry database and purge cron, so keep the two in step.
+// It is wrangler.jsonc plus the registry database, purge cron and web page, so keep the two in step.
 // Secrets are not here; they are set with `wrangler secret put`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
@@ -67,6 +67,9 @@
     "OKF_MAX_BUNDLE_BYTES": "268435456",
     "OKF_MAX_BUNDLE_FILES": "10000",
     "OKF_ALLOW_WRITES": "false",
-    "OKF_ALLOW_FEEDBACK": "false"
+    "OKF_ALLOW_FEEDBACK": "false",
+    // The /bundles web page
+    "WEB_CLIENT_ID": "knowledge-mcp-web",
+    "OKF_SUBJECT_FROM_EMAIL": "sha256"
   }
 }

@@ -35,6 +35,8 @@ export interface BundleIndexClient {
   getConcept(idOrPath: string): Promise<IndexRow | null>;
   listEdges(conceptId: string): Promise<{ outgoing: IndexRow[]; incoming: IndexRow[] }>;
   listConcepts(): Promise<IndexRow[]>;
+  /** Entries without bodies, for listings. */
+  listSummaries(): Promise<IndexRow[]>;
   listIndexedFiles(): Promise<IndexRow[]>;
   listInternalEdges(): Promise<IndexRow[]>;
   /** Serialized per bundle: put file, append nearest log.md, then update the index. */

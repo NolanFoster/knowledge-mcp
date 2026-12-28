@@ -162,6 +162,21 @@ RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or inval
 
 When a bundle-byte or bundle-file cap trips mid-reindex, the index is marked `degraded` and a warning is recorded in `sync_state.warnings` (surfaced by `list_bundles`, `search_knowledge`, and `audit_bundle`).
 
+## Web page
+
+`/bundles` is a small page for people: browse and search bundles, read entries, publish or discard drafts, close feedback, and manage names, access and deletion. What someone can do follows their role, exactly as over MCP. It needs registry mode and is off until `WEB_CLIENT_ID` is set.
+
+1. Register a public OAuth client at your issuer (PKCE, no secret) with redirect URI `https://<host>/bundles/callback` and scopes `okf:read okf:feedback okf:write`.
+2. Set `WEB_CLIENT_ID` to its client id.
+
+| Variable | Purpose |
+| --- | --- |
+| `WEB_CLIENT_ID` | OAuth client id of the page; unset disables it |
+| `OKF_ADMIN_SUBJECTS` | Comma-separated token subjects that can create, edit and delete catalog bundles on this page. Not applied to MCP connections, so agents never get it. Admins cannot read other people's private bundles |
+| `OKF_SUBJECT_FROM_EMAIL` | `sha256` if the issuer's `sub` is the SHA-256 hex of the lowercase email, which allows sharing by email address |
+
+Tokens stay in HttpOnly cookies, and entry text is always shown as text, never as HTML.
+
 ## Guide bundle for agents
 
 [`bundles/using-knowledge/`](bundles/using-knowledge/) teaches agents to use this server: finding and citing answers, judging trust, writing, publishing, sharing and fixing errors. The server's startup instructions point to it when it is listed. To offer it, upload it to `bundles/using-knowledge/` in R2, create a `shared` catalog bundle with that id (`admin_create_catalog_bundle`), then `POST /admin/reindex?bundle=using-knowledge`. For stdio, add `--bundle using-knowledge=./bundles/using-knowledge`.

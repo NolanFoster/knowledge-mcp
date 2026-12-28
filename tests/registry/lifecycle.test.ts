@@ -99,6 +99,9 @@ function stubIndex(): BundleIndexClient {
     async listEdges() {
       return { outgoing: [], incoming: [] };
     },
+    async listSummaries() {
+      return [];
+    },
     async listConcepts() {
       return [];
     },
