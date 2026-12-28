@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Liquid glass look and the Geist font for the `/bundles` page, with checked contrast in light and dark
+- Neutral, flat look and the Geist font for the `/bundles` page, with checked contrast in light and dark
 - `OAUTH_AUDIENCE` accepts a comma-separated list, for servers reached at several addresses
 - `/bundles` web page to browse bundles and entries, publish drafts, close feedback and manage access; `OKF_ADMIN_SUBJECTS` can manage catalog bundles there
 - `using-knowledge` guide bundle that teaches agents how to use the server, and startup instructions that point to it
