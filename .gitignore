@@ -12,3 +12,6 @@ tmp/
 .sqlite/
 data/
 *.tgz
+.okf-index/
+.okf-drafts/
+.okf-feedback/

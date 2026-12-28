@@ -89,7 +89,7 @@ export function registerOkfTools(
 
   server.tool(
     "audit_bundle",
-    "Audit a bundle: summary counts first, then findings (stale/draft/deprecated, broken links, case mismatches, missing sources, unindexed, duplicates, conformance, cap warnings). Supports checks[], limit, cursor.",
+    "Audit a bundle: summary counts first, then findings (stale/draft/deprecated, broken links, case mismatches, missing sources, unindexed, duplicates, conformance, cap warnings, open feedback). Supports checks[], limit, cursor.",
     {
       bundle: z.string(),
       checks: z.array(z.string()).optional(),
@@ -158,6 +158,131 @@ export function registerOkfTools(
               | undefined,
           }),
         );
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "submit_feedback",
+    "Report actionable feedback on a bundle or concept. Stored outside the live bundle root. Requires okf:write, mcp:okf, or okf:feedback (or OKF_ALLOW_FEEDBACK / OKF_ALLOW_WRITES in static-token mode).",
+    {
+      bundle: z.string(),
+      concept_id: z.string().optional(),
+      path: z.string().optional(),
+      kind: z.enum([
+        "stale",
+        "inaccurate",
+        "missing",
+        "contradiction",
+        "other",
+      ]),
+      summary: z.string(),
+      details: z.string().optional(),
+      suggested_sources: z.array(z.unknown()).optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(
+          await service.submitFeedback(getPrincipal(), {
+            ...args,
+            suggested_sources: args.suggested_sources as unknown[] | undefined,
+          }),
+        );
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "list_feedback",
+    "List feedback items for a bundle (filter by status/concept_id/kind; paginated). Untrusted summary/details are wrapped.",
+    {
+      bundle: z.string(),
+      status: z.enum(["open", "resolved", "all"]).optional(),
+      concept_id: z.string().optional(),
+      kind: z
+        .enum(["stale", "inaccurate", "missing", "contradiction", "other"])
+        .optional(),
+      limit: z.number().int().positive().max(200).optional(),
+      cursor: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.listFeedback(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "resolve_feedback",
+    "Mark a feedback item resolved (requires okf:write). Records resolved_by/resolved_at and optional resolution_note.",
+    {
+      bundle: z.string(),
+      feedback_id: z.string(),
+      resolution_note: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(
+          await service.resolveFeedback(getPrincipal(), args),
+        );
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "list_drafts",
+    "List staged proposals for a bundle. Pass proposal_id to return staged content + unified diff against the live file (untrusted-wrapped).",
+    {
+      bundle: z.string(),
+      proposal_id: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.listDrafts(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "apply_draft",
+    "Promote a staged proposal into the live bundle via write-through (validates Markdown, ifMatch, appends log.md). Defaults promote_status to current. Deletes staged files only after successful write.",
+    {
+      bundle: z.string(),
+      proposal_id: z.string(),
+      path: z.string().optional(),
+      ifMatch: z.string().optional(),
+      promote_status: z.enum(["current", "draft"]).optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.applyDraft(getPrincipal(), args));
+      } catch (e) {
+        return errorToolResult(e);
+      }
+    },
+  );
+
+  server.tool(
+    "discard_draft",
+    "Delete a staged proposal (or one path within it) without touching the live bundle.",
+    {
+      bundle: z.string(),
+      proposal_id: z.string(),
+      path: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        return jsonToolResult(await service.discardDraft(getPrincipal(), args));
       } catch (e) {
         return errorToolResult(e);
       }

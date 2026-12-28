@@ -51,6 +51,7 @@
     "OKF_MAX_FILE_BYTES": "1048576",
     "OKF_MAX_BUNDLE_BYTES": "268435456",
     "OKF_MAX_BUNDLE_FILES": "10000",
-    "OKF_ALLOW_WRITES": "false"
+    "OKF_ALLOW_WRITES": "false",
+    "OKF_ALLOW_FEEDBACK": "false"
   }
 }

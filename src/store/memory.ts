@@ -4,13 +4,18 @@ import { createHash } from "node:crypto";
 import { guardBundlePath } from "../okf/paths.js";
 import {
   PreconditionFailedError,
+  guardOpaqueId,
   type BundleStore,
   type FileContent,
   type FileHead,
   type ProposalHandle,
+  type ProposalSummary,
   type PutResult,
   type DeleteResult,
   type WatchHandle,
+  type FeedbackRecord,
+  type FeedbackListFilter,
+  type FeedbackListResult,
 } from "./types.js";
 
 interface MemFile {
@@ -22,6 +27,7 @@ interface MemFile {
 export class MemoryBundleStore implements BundleStore {
   private readonly data = new Map<string, Map<string, MemFile>>();
   private readonly drafts = new Map<string, Map<string, MemFile>>();
+  private readonly feedback = new Map<string, Map<string, FeedbackRecord>>();
   private readonly cursors = new Map<string, string>();
   private readonly changes = new Map<
     string,
@@ -151,7 +157,105 @@ export class MemoryBundleStore implements BundleStore {
   }
 
   async openProposal(bundleId: string): Promise<ProposalHandle> {
-    const proposalId = `prop_${Date.now().toString(36)}`;
+    const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.makeProposalHandle(bundleId, proposalId);
+  }
+
+  async listProposals(bundleId: string): Promise<ProposalSummary[]> {
+    const prefix = `${bundleId}/`;
+    const out: ProposalSummary[] = [];
+    for (const [key, map] of this.drafts) {
+      if (!key.startsWith(prefix)) continue;
+      const proposalId = key.slice(prefix.length);
+      if (!proposalId || proposalId.includes("/")) continue;
+      const files = [...map.entries()];
+      const updatedAt =
+        files
+          .map(([, f]) => f.updatedAt)
+          .sort()
+          .at(-1) ?? new Date(0).toISOString();
+      out.push({
+        proposalId,
+        paths: files.map(([p]) => p).sort(),
+        updatedAt,
+      });
+    }
+    return out.sort((a, b) => a.proposalId.localeCompare(b.proposalId));
+  }
+
+  async openProposalById(
+    bundleId: string,
+    proposalId: string,
+  ): Promise<ProposalHandle | null> {
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const key = `${bundleId}/${id}`;
+    if (!this.drafts.has(key)) return null;
+    return this.makeProposalHandle(bundleId, id);
+  }
+
+  async deleteProposal(
+    bundleId: string,
+    proposalId: string,
+    path?: string,
+  ): Promise<{ deleted: string[] }> {
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const key = `${bundleId}/${id}`;
+    const map = this.drafts.get(key);
+    if (!map) return { deleted: [] };
+    if (path != null) {
+      const rel = guardBundlePath(path);
+      const existed = map.delete(rel);
+      if (map.size === 0) this.drafts.delete(key);
+      return { deleted: existed ? [rel] : [] };
+    }
+    const deleted = [...map.keys()].sort();
+    this.drafts.delete(key);
+    return { deleted };
+  }
+
+  async putFeedback(bundleId: string, record: FeedbackRecord): Promise<void> {
+    const id = guardOpaqueId(record.id, "feedback_id");
+    if (!this.feedback.has(bundleId)) this.feedback.set(bundleId, new Map());
+    this.feedback.get(bundleId)!.set(id, { ...record, id, bundle: bundleId });
+  }
+
+  async getFeedback(
+    bundleId: string,
+    feedbackId: string,
+  ): Promise<FeedbackRecord | null> {
+    const id = guardOpaqueId(feedbackId, "feedback_id");
+    return this.feedback.get(bundleId)?.get(id) ?? null;
+  }
+
+  async listFeedback(
+    bundleId: string,
+    filter: FeedbackListFilter = {},
+  ): Promise<FeedbackListResult> {
+    const map = this.feedback.get(bundleId);
+    let items = map ? [...map.values()] : [];
+    const status = filter.status ?? "open";
+    if (status !== "all") {
+      items = items.filter((f) => f.status === status);
+    }
+    if (filter.concept_id) {
+      items = items.filter((f) => f.concept_id === filter.concept_id);
+    }
+    if (filter.kind) {
+      items = items.filter((f) => f.kind === filter.kind);
+    }
+    items.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+    const limit = filter.limit ?? 50;
+    const offset = filter.cursor ? Number(filter.cursor) || 0 : 0;
+    const page = items.slice(offset, offset + limit);
+    const next =
+      offset + limit < items.length ? String(offset + limit) : null;
+    return { items: page, next_cursor: next, total: items.length };
+  }
+
+  private makeProposalHandle(
+    bundleId: string,
+    proposalId: string,
+  ): ProposalHandle {
     const key = `${bundleId}/${proposalId}`;
     if (!this.drafts.has(key)) this.drafts.set(key, new Map());
     const map = this.drafts.get(key)!;

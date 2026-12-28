@@ -1,9 +1,9 @@
 /**
  * authorize(principal, bundleId, action) with deployment-wide v1 scopes:
- * mcp:okf, okf:read, okf:write
+ * mcp:okf, okf:read, okf:write, okf:feedback
  */
 
-export type OkfAction = "read" | "write" | "audit" | "propose";
+export type OkfAction = "read" | "write" | "audit" | "propose" | "feedback";
 
 export interface Principal {
   sub: string;
@@ -17,6 +17,11 @@ export interface AuthConfig {
   authToken?: string;
   /** Allow writes with static token (default false → read-only). */
   allowWrites?: boolean;
+  /**
+   * Allow feedback submission with static token without full write access.
+   * Feedback records live outside the live bundle root.
+   */
+  allowFeedback?: boolean;
   /** OAuth audience for this resource. */
   oauthAudience?: string;
   /** JWKS URL */
@@ -68,6 +73,20 @@ export function authorize(
     throw insufficientScope("okf:read");
   }
 
+  // Feedback writes a bounded record outside the live bundle root.
+  // OAuth: okf:write, mcp:okf, or okf:feedback. Static tokens get okf:feedback
+  // via OKF_ALLOW_FEEDBACK (or okf:write via OKF_ALLOW_WRITES).
+  if (action === "feedback") {
+    if (
+      scopes.has("okf:write") ||
+      scopes.has("okf:feedback") ||
+      scopes.has("mcp:okf")
+    ) {
+      return;
+    }
+    throw insufficientScope("okf:feedback");
+  }
+
   if (WRITE_ACTIONS.includes(action)) {
     if (scopes.has("okf:write")) return;
     throw insufficientScope("okf:write");
@@ -94,9 +113,11 @@ export function principalFromTokenMode(
     }
   }
 
-  // Static and unauthenticated principals are read-only unless writes are explicitly enabled.
+  // Static and unauthenticated principals are read-only unless writes/feedback
+  // are explicitly enabled.
   const scopes = new Set<string>(["okf:read"]);
   if (config.allowWrites) scopes.add("okf:write");
+  if (config.allowFeedback) scopes.add("okf:feedback");
   return config.authToken
     ? { sub: "gateway", scopes, authMode: "token" }
     : { sub: "anonymous", scopes, authMode: "anonymous" };

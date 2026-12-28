@@ -22,11 +22,19 @@ Standalone **OKF v0.3** MCP server. Index Markdown knowledge bundles, search wit
 | `search_knowledge` | Ranked FTS5 snippets, trust tier, freshness, `current_only` |
 | `read_concept` | Full Markdown in untrusted delimiters + links + attestation metadata |
 | `traverse_graph` | Hop-limited graph walk with cycle detection and caps |
-| `audit_bundle` | Summary counts + paginated findings |
+| `audit_bundle` | Summary counts + paginated findings (includes open `feedback` by default) |
 | `propose_concept` | Validate, require `sources[]`, stage draft (or direct write) |
 | `revise_concept` | Lossless `frontmatter_patch` + body patch, `ifMatch`, dry-run diff |
+| `submit_feedback` | Report stale/inaccurate/missing/contradiction feedback (stored outside the live bundle) |
+| `list_feedback` | List open/resolved feedback with filters and pagination |
+| `resolve_feedback` | Mark feedback resolved (`okf:write`) |
+| `list_drafts` | List staged proposals; pass `proposal_id` for content + unified diff |
+| `apply_draft` | Promote a staged proposal via write-through (`promote_status` defaults to `current`) |
+| `discard_draft` | Delete a staged proposal without touching the live bundle |
 
 Resources: `okf://<bundle>/<path>` (same path guard, auth, and untrusted wrapping as tools).
+
+Feedback and drafts are stored **outside** the live bundle root so they never pollute OKF concept files: `_feedback/` and `_drafts/` in R2, `.okf-feedback/` and `.okf-drafts/` on the filesystem.
 
 ## Quick start (local stdio)
 
@@ -65,13 +73,23 @@ Set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle un
 | Mode | Env | Behavior |
 | --- | --- | --- |
 | Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write` |
+| Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` so callers can `submit_feedback` without full write access |
 | OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, optional `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; every request needs a valid bearer token |
 
-Scopes: `mcp:okf` or `okf:read` allow reading and auditing; `propose_concept`, `revise_concept`, and `/admin/reindex` require `okf:write`. With no auth configured (local development only) access is anonymous and read-only unless `OKF_ALLOW_WRITES=true`.
+Scopes:
+
+| Scope | Grants |
+| --- | --- |
+| `mcp:okf` / `okf:read` | Read tools, `list_feedback`, `list_drafts`, `audit_bundle` |
+| `okf:write` | `propose_concept`, `revise_concept`, `apply_draft`, `discard_draft`, `resolve_feedback`, `/admin/reindex`, and feedback submission |
+| `okf:feedback` | `submit_feedback` only (OAuth); also granted by `OKF_ALLOW_FEEDBACK=true` in static-token mode |
+| `mcp:okf` | Also permits `submit_feedback` in OAuth mode (feedback is outside the live bundle) |
+
+With no auth configured (local development only) access is anonymous and read-only unless `OKF_ALLOW_WRITES=true` and/or `OKF_ALLOW_FEEDBACK=true`.
 
 Tools run as the principal that opened the MCP session. A session can only be continued by the same subject with at least the scopes it was opened with; anything else gets **403**.
 
-RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or invalid tokens return **401** and insufficient scope returns **403**, both with `WWW-Authenticate`; set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
+RFC 9728 metadata: `GET /.well-known/oauth-protected-resource` (`scopes_supported` includes `okf:feedback`). Missing or invalid tokens return **401** and insufficient scope returns **403**, both with `WWW-Authenticate`; set `OAUTH_UPGRADE_URL` to include an upgrade hint in `error_description`.
 
 ### Size caps
 

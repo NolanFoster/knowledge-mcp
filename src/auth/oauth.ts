@@ -20,7 +20,7 @@ export function protectedResourceMetadata(
   return {
     resource,
     authorization_servers: config.oauthIssuer ? [config.oauthIssuer] : [],
-    scopes_supported: ["mcp:okf", "okf:read", "okf:write"],
+    scopes_supported: ["mcp:okf", "okf:read", "okf:write", "okf:feedback"],
     bearer_methods_supported: ["header"],
     ...(config.oauthUpgradeUrl
       ? { resource_documentation: config.oauthUpgradeUrl }
@@ -123,6 +123,7 @@ export function authConfigFromEnv(
   return {
     authToken: env.AUTH_TOKEN,
     allowWrites: env.OKF_ALLOW_WRITES === "true",
+    allowFeedback: env.OKF_ALLOW_FEEDBACK === "true",
     oauthAudience: env.OAUTH_AUDIENCE,
     jwksUrl: env.OAUTH_JWKS_URL,
     oauthUpgradeUrl: env.OAUTH_UPGRADE_URL,

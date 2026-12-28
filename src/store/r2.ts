@@ -6,13 +6,18 @@
 import { guardBundlePath } from "../okf/paths.js";
 import {
   PreconditionFailedError,
+  guardOpaqueId,
   type BundleStore,
   type FileContent,
   type FileHead,
   type ProposalHandle,
+  type ProposalSummary,
   type PutResult,
   type DeleteResult,
   type WatchHandle,
+  type FeedbackRecord,
+  type FeedbackListFilter,
+  type FeedbackListResult,
 } from "./types.js";
 
 export interface R2StoreOptions {
@@ -21,12 +26,15 @@ export interface R2StoreOptions {
   bundleIds?: string[];
   /** Prefix for draft proposals outside live bundle prefixes. */
   draftRootPrefix?: string;
+  /** Prefix for feedback records outside live bundle prefixes. */
+  feedbackRootPrefix?: string;
 }
 
 export class R2BundleStore implements BundleStore {
   private readonly bucket: R2Bucket;
   private readonly bundleIds: string[];
   private readonly draftRootPrefix: string;
+  private readonly feedbackRootPrefix: string;
   private readonly cursors = new Map<string, string>();
   private readonly changes = new Map<
     string,
@@ -37,6 +45,7 @@ export class R2BundleStore implements BundleStore {
     this.bucket = opts.bucket;
     this.bundleIds = opts.bundleIds ?? [];
     this.draftRootPrefix = opts.draftRootPrefix ?? "_drafts/";
+    this.feedbackRootPrefix = opts.feedbackRootPrefix ?? "_feedback/";
   }
 
   private key(bundleId: string, filePath: string): string {
@@ -189,9 +198,146 @@ export class R2BundleStore implements BundleStore {
 
   async openProposal(bundleId: string): Promise<ProposalHandle> {
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.makeProposalHandle(bundleId, proposalId);
+  }
+
+  async listProposals(bundleId: string): Promise<ProposalSummary[]> {
+    const base = `${this.draftRootPrefix}${bundleId}/`;
+    const byProposal = new Map<
+      string,
+      { paths: string[]; updatedAt: string }
+    >();
+    let cursor: string | undefined;
+    do {
+      const page = await this.bucket.list({ prefix: base, cursor });
+      for (const obj of page.objects) {
+        const rest = obj.key.slice(base.length);
+        const slash = rest.indexOf("/");
+        if (slash < 0) continue;
+        const proposalId = rest.slice(0, slash);
+        const rel = rest.slice(slash + 1);
+        if (!rel) continue;
+        try {
+          guardOpaqueId(proposalId, "proposal_id");
+        } catch {
+          continue;
+        }
+        const entry = byProposal.get(proposalId) ?? {
+          paths: [],
+          updatedAt: new Date(0).toISOString(),
+        };
+        entry.paths.push(rel);
+        const uploaded = obj.uploaded?.toISOString?.();
+        if (uploaded && uploaded > entry.updatedAt) entry.updatedAt = uploaded;
+        byProposal.set(proposalId, entry);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+
+    return [...byProposal.entries()]
+      .map(([proposalId, v]) => ({
+        proposalId,
+        paths: [...new Set(v.paths)].sort(),
+        updatedAt: v.updatedAt,
+      }))
+      .sort((a, b) => a.proposalId.localeCompare(b.proposalId));
+  }
+
+  async openProposalById(
+    bundleId: string,
+    proposalId: string,
+  ): Promise<ProposalHandle | null> {
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const draftPrefix = `${this.draftRootPrefix}${bundleId}/${id}/`;
+    const page = await this.bucket.list({ prefix: draftPrefix, limit: 1 });
+    if ((page.objects?.length ?? 0) === 0) return null;
+    return this.makeProposalHandle(bundleId, id);
+  }
+
+  async deleteProposal(
+    bundleId: string,
+    proposalId: string,
+    rawPath?: string,
+  ): Promise<{ deleted: string[] }> {
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const draftPrefix = `${this.draftRootPrefix}${bundleId}/${id}/`;
+    if (rawPath != null) {
+      const rel = guardBundlePath(rawPath);
+      await this.bucket.delete(draftPrefix + rel);
+      return { deleted: [rel] };
+    }
+    const deleted: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.bucket.list({ prefix: draftPrefix, cursor });
+      for (const obj of page.objects) {
+        deleted.push(obj.key.slice(draftPrefix.length));
+        await this.bucket.delete(obj.key);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return { deleted: deleted.sort() };
+  }
+
+  async putFeedback(bundleId: string, record: FeedbackRecord): Promise<void> {
+    const id = guardOpaqueId(record.id, "feedback_id");
+    const key = `${this.feedbackRootPrefix}${bundleId}/${id}.json`;
+    const body = new TextEncoder().encode(
+      JSON.stringify({ ...record, id, bundle: bundleId }, null, 2),
+    );
+    await this.bucket.put(key, body, {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    });
+  }
+
+  async getFeedback(
+    bundleId: string,
+    feedbackId: string,
+  ): Promise<FeedbackRecord | null> {
+    const id = guardOpaqueId(feedbackId, "feedback_id");
+    const key = `${this.feedbackRootPrefix}${bundleId}/${id}.json`;
+    const obj = await this.bucket.get(key);
+    if (!obj) return null;
+    const text = new TextDecoder().decode(await obj.arrayBuffer());
+    try {
+      return JSON.parse(text) as FeedbackRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  async listFeedback(
+    bundleId: string,
+    filter: FeedbackListFilter = {},
+  ): Promise<FeedbackListResult> {
+    const base = `${this.feedbackRootPrefix}${bundleId}/`;
+    const items: FeedbackRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.bucket.list({ prefix: base, cursor });
+      for (const obj of page.objects) {
+        const name = obj.key.slice(base.length);
+        if (!name.endsWith(".json")) continue;
+        const id = name.slice(0, -".json".length);
+        try {
+          guardOpaqueId(id, "feedback_id");
+        } catch {
+          continue;
+        }
+        const record = await this.getFeedback(bundleId, id);
+        if (record) items.push(record);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return paginateFeedback(items, filter);
+  }
+
+  private makeProposalHandle(
+    bundleId: string,
+    proposalId: string,
+  ): ProposalHandle {
     const draftPrefix = `${this.draftRootPrefix}${bundleId}/${proposalId}/`;
     const bucket = this.bucket;
-
     return {
       proposalId,
       draftPrefix,
@@ -220,6 +366,7 @@ export class R2BundleStore implements BundleStore {
           etag: obj.httpEtag || `"${obj.etag}"`,
           body,
           text: new TextDecoder().decode(body),
+          updatedAt: obj.uploaded?.toISOString?.(),
         };
       },
       listDrafts: async () => {
@@ -250,6 +397,32 @@ export class R2BundleStore implements BundleStore {
     list.push({ path: filePath, etag, deleted, cursor });
     this.changes.set(bundleId, list);
   }
+}
+
+function paginateFeedback(
+  items: FeedbackRecord[],
+  filter: FeedbackListFilter,
+): FeedbackListResult {
+  let filtered = items;
+  const status = filter.status ?? "open";
+  if (status !== "all") {
+    filtered = filtered.filter((f) => f.status === status);
+  }
+  if (filter.concept_id) {
+    filtered = filtered.filter((f) => f.concept_id === filter.concept_id);
+  }
+  if (filter.kind) {
+    filtered = filtered.filter((f) => f.kind === filter.kind);
+  }
+  filtered.sort(
+    (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+  );
+  const limit = filter.limit ?? 50;
+  const offset = filter.cursor ? Number(filter.cursor) || 0 : 0;
+  const page = filtered.slice(offset, offset + limit);
+  const next =
+    offset + limit < filtered.length ? String(offset + limit) : null;
+  return { items: page, next_cursor: next, total: filtered.length };
 }
 
 /** R2 `onlyIf.etagMatches` takes the bare etag, not the quoted HTTP form. */
