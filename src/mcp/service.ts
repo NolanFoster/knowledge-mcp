@@ -73,7 +73,7 @@ export interface KnowledgeServiceOptions {
 export class KnowledgeService {
   private readonly directory: BundleDirectory;
   private readonly caps: OkfCaps;
-  private nowMs: number;
+  private readonly fixedNowMs?: number;
   private readonly actor: string;
   private readonly feedbackAuditPageSize: number;
   private readonly lifecycle: BundleLifecycle | null;
@@ -89,7 +89,7 @@ export class KnowledgeService {
       throw new Error("KnowledgeService requires bundles or directory");
     }
     this.caps = opts.caps ?? DEFAULT_CAPS;
-    this.nowMs = opts.nowMs ?? Date.now();
+    this.fixedNowMs = opts.nowMs;
     this.actor = opts.actor ?? "knowledge-mcp/0.3.0";
     this.feedbackAuditPageSize = opts.feedbackAuditPageSize ?? 500;
     this.registryDb = opts.registryDb ?? null;
@@ -109,6 +109,11 @@ export class KnowledgeService {
     } else {
       this.lifecycle = null;
     }
+  }
+
+  /** A service lives as long as its MCP session, so read the clock on each use. */
+  private get nowMs(): number {
+    return this.fixedNowMs ?? Date.now();
   }
 
   get mode(): "legacy" | "registry" {
@@ -924,25 +929,12 @@ export class KnowledgeService {
       status: args.status ?? "open",
       concept_id: args.concept_id,
       kind: args.kind,
-      limit: ownOnly ? undefined : args.limit,
-      cursor: ownOnly ? undefined : args.cursor,
+      submitted_by: ownOnly ? principal.sub : undefined,
+      limit: args.limit,
+      cursor: args.cursor,
     });
-    let items = result.items;
-    if (ownOnly) {
-      items = items.filter((item) => item.submitted_by === principal.sub);
-      const limit = args.limit ?? 50;
-      const offset = args.cursor ? Number(args.cursor) || 0 : 0;
-      const page = items.slice(offset, offset + limit);
-      const next =
-        offset + limit < items.length ? String(offset + limit) : null;
-      return {
-        items: page.map((item) => mapFeedbackItem(item)),
-        next_cursor: next,
-        total: items.length,
-      };
-    }
     return {
-      items: items.map((item) => mapFeedbackItem(item)),
+      items: result.items.map((item) => mapFeedbackItem(item)),
       next_cursor: result.next_cursor,
       total: result.total,
     };

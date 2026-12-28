@@ -8,6 +8,7 @@ import {
 } from "../auth/authorize.js";
 import {
   authorizeBundle,
+  hasMemberWrite,
   isAccountPrincipal,
   throwForDecision,
 } from "../auth/bundle-authorize.js";
@@ -67,6 +68,17 @@ export class BundleLifecycle {
         403,
         "insufficient_scope",
         "insufficient_scope: requires okf:bundles:create",
+      );
+    }
+
+    if (
+      !hasMemberWrite(principal.scopes) &&
+      !principal.scopes.has("okf:bundles:create")
+    ) {
+      throw new AuthError(
+        403,
+        "insufficient_scope",
+        "insufficient_scope: requires okf:write",
       );
     }
 

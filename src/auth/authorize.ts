@@ -30,6 +30,12 @@ export interface AuthConfig {
   oauthUpgradeUrl?: string;
   /** Issuer */
   oauthIssuer?: string;
+  /**
+   * OAuth subjects allowed to use this server. Bundles are shared by everyone who
+   * can sign in, so set this when the issuer has open sign-up. Undefined allows any
+   * subject; an empty list allows none.
+   */
+  allowedSubjects?: string[];
 }
 
 export class AuthError extends Error {

@@ -57,6 +57,39 @@ export function roleAllows(role: MemberRole, action: BundleAction): boolean {
   return ROLE_PERMS[role].has(action);
 }
 
+/** Scopes that let a token use the write side of its holder's role. */
+export function hasMemberWrite(scopes: Set<string>): boolean {
+  return (
+    scopes.has("okf:write") ||
+    scopes.has("mcp:okf") ||
+    scopes.has("mcp:all") ||
+    hasCatalogWrite(scopes)
+  );
+}
+
+/**
+ * What a role allows through this token. Users can grant an app fewer scopes than
+ * their role has, so a read-only connection must not write to its owner's bundles.
+ */
+function memberAllows(
+  scopes: Set<string>,
+  role: MemberRole,
+  action: BundleAction,
+): boolean {
+  if (!roleAllows(role, action)) return false;
+  switch (action) {
+    case "read":
+    case "audit":
+    case "drafts_read":
+    case "feedback_review":
+      return hasBaseRead(scopes) || hasCatalogRead(scopes);
+    case "feedback":
+      return scopes.has("okf:feedback") || hasMemberWrite(scopes);
+    default:
+      return hasMemberWrite(scopes);
+  }
+}
+
 export function isAccountPrincipal(principal: Principal): boolean {
   return (
     principal.authMode === "oauth" &&
@@ -234,7 +267,7 @@ function authorizePrivate(
     }
     return "deny_hidden";
   }
-  return roleAllows(role, action) ? "allow" : "deny_visible";
+  return memberAllows(principal.scopes, role, action) ? "allow" : "deny_visible";
 }
 
 function authorizePublic(
@@ -271,13 +304,13 @@ function authorizePublic(
       perBundleGrants(scopes, row.id, "feedback") ||
       hasCatalogWrite(scopes) ||
       admin ||
-      (role != null && roleAllows(role, "feedback"));
+      (role != null && memberAllows(scopes, role, "feedback"));
     return ok ? "allow" : "deny_visible";
   }
 
   if (action === "propose" || action === "drafts_read") {
     const ok =
-      (role != null && roleAllows(role, action)) ||
+      (role != null && memberAllows(scopes, role, action)) ||
       perBundleGrants(scopes, row.id, "propose") ||
       hasCatalogWrite(scopes) ||
       admin;
@@ -286,7 +319,7 @@ function authorizePublic(
 
   if (action === "feedback_review") {
     const ok =
-      (role != null && roleAllows(role, "feedback_review")) ||
+      (role != null && memberAllows(scopes, role, "feedback_review")) ||
       perBundleGrants(scopes, row.id, "write") ||
       hasCatalogWrite(scopes) ||
       admin;
@@ -295,7 +328,7 @@ function authorizePublic(
 
   if (action === "write") {
     const ok =
-      (role != null && roleAllows(role, "write")) ||
+      (role != null && memberAllows(scopes, role, "write")) ||
       perBundleGrants(scopes, row.id, "write") ||
       hasCatalogWrite(scopes) ||
       admin ||
@@ -348,7 +381,7 @@ function authorizeShared(
       scopes.has("okf:feedback") ||
       scopes.has("okf:write") ||
       perBundleGrants(scopes, row.id, "feedback") ||
-      (role != null && roleAllows(role, "feedback")) ||
+      (role != null && memberAllows(scopes, role, "feedback")) ||
       (scopes.has("mcp:okf") && rs === "mcp:okf") ||
       (row.legacy_write === 1 && scopes.has("mcp:okf"));
     return ok ? "allow" : "deny_visible";
@@ -356,7 +389,7 @@ function authorizeShared(
 
   if (action === "propose" || action === "drafts_read") {
     const ok =
-      (role != null && roleAllows(role, action)) ||
+      (role != null && memberAllows(scopes, role, action)) ||
       perBundleGrants(scopes, row.id, "propose") ||
       hasCatalogWrite(scopes) ||
       admin ||
@@ -366,7 +399,7 @@ function authorizeShared(
 
   if (action === "feedback_review") {
     const ok =
-      (role != null && roleAllows(role, "feedback_review")) ||
+      (role != null && memberAllows(scopes, role, "feedback_review")) ||
       perBundleGrants(scopes, row.id, "write") ||
       hasCatalogWrite(scopes) ||
       admin ||
@@ -376,7 +409,7 @@ function authorizeShared(
 
   if (action === "write") {
     const ok =
-      (role != null && roleAllows(role, "write")) ||
+      (role != null && memberAllows(scopes, role, "write")) ||
       perBundleGrants(scopes, row.id, "write") ||
       hasCatalogWrite(scopes) ||
       admin ||

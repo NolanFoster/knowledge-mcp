@@ -451,6 +451,9 @@ function paginateFeedback(
   if (filter.kind) {
     filtered = filtered.filter((f) => f.kind === filter.kind);
   }
+  if (filter.submitted_by) {
+    filtered = filtered.filter((f) => f.submitted_by === filter.submitted_by);
+  }
   filtered.sort(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
   );

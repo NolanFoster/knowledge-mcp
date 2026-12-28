@@ -144,6 +144,21 @@ describe("authorizeBundle matrix", () => {
     ).toBe("deny_visible");
   });
 
+  it("private: the owner's token scopes cap the owner role", () => {
+    const r = row({ id: "pb-1", visibility: "private", owner_sub: "owner-1" });
+    const allowed = (scopes: string[]) =>
+      ACTIONS.filter(
+        (a) => authorizeBundle(oauth(scopes, "owner-1"), r, null, a, flags) === "allow",
+      );
+    const reads = ["read", "audit", "drafts_read", "feedback_review"];
+    expect(allowed(["okf:read"]).sort()).toEqual([...reads].sort());
+    expect(allowed(["okf:read", "okf:feedback"]).sort()).toEqual(
+      [...reads, "feedback"].sort(),
+    );
+    expect(allowed(["okf:write"])).toEqual(ACTIONS.filter((a) => a !== "reindex"));
+    expect(allowed([])).toEqual([]);
+  });
+
   it("public: base read; feedback needs account; write needs elevated", () => {
     const r = row({ id: "docs", visibility: "public" });
     expect(authorizeBundle(oauth(["okf:read"]), r, null, "read", flags)).toBe(
@@ -178,10 +193,13 @@ describe("authorizeBundle matrix", () => {
       authorizeBundle(oauth(["okf:write"]), legacy, null, "write", flags),
     ).toBe("allow");
 
-    // public contributor can propose
+    // public contributor can propose, but not through a read-only token
+    expect(
+      authorizeBundle(oauth(["okf:write"]), r, "contributor", "propose", flags),
+    ).toBe("allow");
     expect(
       authorizeBundle(oauth(["okf:read"]), r, "contributor", "propose", flags),
-    ).toBe("allow");
+    ).toBe("deny_visible");
   });
 
   it("shared: entitled_read; mcp:all satisfies mcp:okf required_scope", () => {

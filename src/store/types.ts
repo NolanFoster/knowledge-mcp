@@ -123,6 +123,7 @@ export interface FeedbackListFilter {
   status?: FeedbackStatus | "all";
   concept_id?: string;
   kind?: FeedbackKind;
+  submitted_by?: string;
   limit?: number;
   cursor?: string;
 }

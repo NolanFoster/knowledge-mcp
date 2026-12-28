@@ -66,6 +66,7 @@ MCP client config example:
 npm install
 npx wrangler login
 npx wrangler r2 bucket create okf-bundles
+npx wrangler queues create okf-dirty-paths
 npm run deploy
 ```
 
@@ -96,6 +97,8 @@ Until import runs, the registry is empty (all bundles hidden).
 | `shared` | Callers who satisfy `required_scope`, hold a per-bundle/`okf:catalog:*` scope, are members, or `okf:admin` |
 | `private` | Owner and `bundle_members` only (no scope grants access; optional `OKF_ADMIN_PRIVATE_READ` for admin read/audit) |
 
+A role never exceeds the token it is used with. Owners and members need a read scope to read, `okf:feedback` or `okf:write` to submit feedback, and `okf:write` to propose, write, manage or delete; `create_bundle` needs `okf:write`, `okf:bundles:create` or `okf:admin`. `mcp:okf` and `mcp:all` carry the full role.
+
 Lifecycle MCP tools (registry only): `create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`. Cron (`*/10 * * * *`) purges `deleting` rows after `purge_after` and stuck `provisioning` rows older than 1 hour.
 
 `list_bundles` in registry mode is a single D1 query (limit/cursor; max 100) and does **not** return live `warnings` / `license` / `okf_version` (avoids DO/R2 fan-out).
@@ -113,6 +116,8 @@ Lifecycle MCP tools (registry only): `create_bundle`, `update_bundle`, `delete_b
 | Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write`. No effect on writes/feedback in registry mode. |
 | Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` in legacy/static-token mode only |
 | OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode |
+
+**In legacy mode, bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**. It also works in registry mode, where it limits who can sign in at all.
 
 Scopes (legacy):
 

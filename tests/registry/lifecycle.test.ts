@@ -170,6 +170,13 @@ describe("lifecycle create / quota / share", () => {
     });
   });
 
+  it("a read-only token cannot create a bundle", async () => {
+    const { life } = setup();
+    await expect(
+      life.createBundle(principal(["okf:read"]), {}),
+    ).rejects.toMatchObject({ code: "insufficient_scope" });
+  });
+
   it("enforces quota: parallel creates at limit-1 → exactly one success", async () => {
     const { life, db } = setup({ defaultMaxPrivateBundles: 2 });
     // Seed one active private bundle for alice

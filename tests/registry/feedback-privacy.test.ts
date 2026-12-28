@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemoryBundleStore } from "../../src/store/memory.js";
 import { createLocalKnowledgeService } from "../../src/mcp/create-service.js";
 import type { Principal } from "../../src/auth/authorize.js";
@@ -120,6 +120,18 @@ describe("audit_bundle feedback privacy (registry)", () => {
     });
 
     const now = Date.now();
+    // More than one store page of other people's records, all older.
+    for (let i = 0; i < 60; i++) {
+      await store.putFeedback("docs", {
+        id: `fb_old_${i}`,
+        bundle: "docs",
+        kind: "other",
+        summary: "theirs",
+        status: "open",
+        submitted_by: "bob",
+        created_at: new Date(now - 60_000).toISOString(),
+      });
+    }
     await store.putFeedback("docs", {
       id: "fb_mine",
       bundle: "docs",
@@ -150,6 +162,40 @@ describe("audit_bundle feedback privacy (registry)", () => {
       bundle: "docs",
     });
     expect(listed.items.map((i) => i.id)).toEqual(["fb_mine"]);
+    expect(listed.total).toBe(1);
+  });
+
+  it("uses the current time, not the time the session started", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const start = Date.parse("2026-01-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const db = SqliteD1Database.openMigrated();
+      const store = new MemoryBundleStore([]);
+      const directory = new RegistryDirectory({
+        db,
+        store,
+        indexFactory: () => {
+          throw new Error("unused");
+        },
+        config: DEFAULT_REGISTRY_CONFIG,
+      });
+      const service = new KnowledgeService({
+        directory,
+        registryDb: db,
+        registryConfig: DEFAULT_REGISTRY_CONFIG,
+      });
+      const alice = oauth(["okf:write"], "alice");
+      vi.setSystemTime(start + 3_600_000);
+      const { id } = await service.createBundle(alice, {});
+      const row = await db
+        .prepare("SELECT created_at FROM bundles WHERE id = ?")
+        .bind(id)
+        .first<{ created_at: number }>();
+      expect(row!.created_at).toBe(start + 3_600_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

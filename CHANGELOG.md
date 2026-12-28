@@ -21,8 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Registry-mode `list_feedback` falls back to own-items for account callers with read but not `feedback_review`
 - Legacy Worker (no `REGISTRY_DB`) and local stdio behavior unchanged
 
+### Fixed
+
+- Registry lifecycle and rate-limit timestamps use the current time instead of the time the MCP session started
+- `list_feedback` own-items fallback covers all records, not only the first 50
+- Protected resource metadata is also served at `/.well-known/oauth-protected-resource/mcp`, and unknown paths return 404 instead of a 200 text page that clients could mistake for OAuth metadata
+- JWKS can be fetched from an issuer on the same Cloudflare account (`global_fetch_strictly_public`)
+
 ### Security
 
+- `OKF_ALLOWED_SUBJECTS` limits OAuth access to listed token subjects
+- Registry mode: a token's scopes now limit what its owner or member role can do, so a read-only connection cannot change, share or delete private bundles
 - No scope grants private content access except `okf:admin` with `OKF_ADMIN_PRIVATE_READ=true`
 - Hidden denials are indistinguishable from unknown bundles; authorization precedes DO stub creation
 - Reserved subs (`anonymous`, `gateway`, `unknown`) cannot be OAuth account identities or share targets
