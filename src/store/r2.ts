@@ -4,6 +4,7 @@
  */
 
 import { guardBundlePath } from "../okf/paths.js";
+import { guardBundleId } from "../registry/ids.js";
 import {
   PreconditionFailedError,
   DRAFT_BASE_META_FILENAME,
@@ -54,8 +55,9 @@ export class R2BundleStore implements BundleStore {
   }
 
   private key(bundleId: string, filePath: string): string {
+    const id = guardBundleId(bundleId);
     const rel = guardBundlePath(filePath);
-    return `bundles/${bundleId}/${rel}`;
+    return `bundles/${id}/${rel}`;
   }
 
   async listBundles(): Promise<string[]> {
@@ -78,7 +80,8 @@ export class R2BundleStore implements BundleStore {
   }
 
   async listFiles(bundleId: string, prefix = ""): Promise<string[]> {
-    const base = `bundles/${bundleId}/`;
+    const id = guardBundleId(bundleId);
+    const base = `bundles/${id}/`;
     const out: string[] = [];
     let cursor: string | undefined;
     do {
@@ -97,6 +100,7 @@ export class R2BundleStore implements BundleStore {
   }
 
   async headFile(bundleId: string, rawPath: string): Promise<FileHead | null> {
+    guardBundleId(bundleId);
     const rel = guardBundlePath(rawPath);
     const obj = await this.bucket.head(this.key(bundleId, rel));
     if (!obj) return null;
@@ -119,6 +123,7 @@ export class R2BundleStore implements BundleStore {
   }
 
   async getFile(bundleId: string, rawPath: string): Promise<FileContent | null> {
+    guardBundleId(bundleId);
     const rel = guardBundlePath(rawPath);
     const obj = await this.bucket.get(this.key(bundleId, rel));
     if (!obj) return null;
@@ -139,6 +144,7 @@ export class R2BundleStore implements BundleStore {
     body: Uint8Array,
     opts?: { ifMatch?: string | null; contentType?: string },
   ): Promise<PutResult> {
+    guardBundleId(bundleId);
     const rel = guardBundlePath(rawPath);
     const key = this.key(bundleId, rel);
     const conditional = opts?.ifMatch != null;
@@ -167,6 +173,7 @@ export class R2BundleStore implements BundleStore {
     rawPath: string,
     opts?: { ifMatch?: string | null },
   ): Promise<DeleteResult> {
+    guardBundleId(bundleId);
     const rel = guardBundlePath(rawPath);
     const key = this.key(bundleId, rel);
     const head = await this.bucket.head(key);
@@ -181,6 +188,7 @@ export class R2BundleStore implements BundleStore {
   }
 
   async getRevision(bundleId: string): Promise<string> {
+    guardBundleId(bundleId);
     const files = await this.listFiles(bundleId);
     let acc = 0;
     for (const f of files) {
@@ -191,10 +199,12 @@ export class R2BundleStore implements BundleStore {
   }
 
   async getCursor(bundleId: string): Promise<string> {
+    guardBundleId(bundleId);
     return this.cursors.get(bundleId) ?? "0";
   }
 
   async watchChanges(bundleId: string, cursor?: string): Promise<WatchHandle> {
+    guardBundleId(bundleId);
     const all = this.changes.get(bundleId) ?? [];
     const start = cursor ?? "0";
     const changes = all.filter((c) => c.cursor > start);
@@ -202,12 +212,14 @@ export class R2BundleStore implements BundleStore {
   }
 
   async openProposal(bundleId: string): Promise<ProposalHandle> {
+    guardBundleId(bundleId);
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     return this.makeProposalHandle(bundleId, proposalId);
   }
 
   async listProposals(bundleId: string): Promise<ProposalSummary[]> {
-    const base = `${this.draftRootPrefix}${bundleId}/`;
+    const id = guardBundleId(bundleId);
+    const base = `${this.draftRootPrefix}${id}/`;
     const byProposal = new Map<
       string,
       { paths: string[]; updatedAt: string }
@@ -252,11 +264,12 @@ export class R2BundleStore implements BundleStore {
     bundleId: string,
     proposalId: string,
   ): Promise<ProposalHandle | null> {
+    const bid = guardBundleId(bundleId);
     const id = guardOpaqueId(proposalId, "proposal_id");
-    const draftPrefix = `${this.draftRootPrefix}${bundleId}/${id}/`;
+    const draftPrefix = `${this.draftRootPrefix}${bid}/${id}/`;
     const page = await this.bucket.list({ prefix: draftPrefix, limit: 1 });
     if ((page.objects?.length ?? 0) === 0) return null;
-    return this.makeProposalHandle(bundleId, id);
+    return this.makeProposalHandle(bid, id);
   }
 
   async deleteProposal(
@@ -264,8 +277,9 @@ export class R2BundleStore implements BundleStore {
     proposalId: string,
     rawPath?: string,
   ): Promise<{ deleted: string[] }> {
+    const bid = guardBundleId(bundleId);
     const id = guardOpaqueId(proposalId, "proposal_id");
-    const draftPrefix = `${this.draftRootPrefix}${bundleId}/${id}/`;
+    const draftPrefix = `${this.draftRootPrefix}${bid}/${id}/`;
     if (rawPath != null) {
       const rel = guardBundlePath(rawPath);
       await this.bucket.delete(draftPrefix + rel);
@@ -287,10 +301,11 @@ export class R2BundleStore implements BundleStore {
   }
 
   async putFeedback(bundleId: string, record: FeedbackRecord): Promise<void> {
+    const bid = guardBundleId(bundleId);
     const id = guardOpaqueId(record.id, "feedback_id");
-    const key = `${this.feedbackRootPrefix}${bundleId}/${id}.json`;
+    const key = `${this.feedbackRootPrefix}${bid}/${id}.json`;
     const body = new TextEncoder().encode(
-      JSON.stringify({ ...record, id, bundle: bundleId }, null, 2),
+      JSON.stringify({ ...record, id, bundle: bid }, null, 2),
     );
     await this.bucket.put(key, body, {
       httpMetadata: { contentType: "application/json; charset=utf-8" },
@@ -301,8 +316,9 @@ export class R2BundleStore implements BundleStore {
     bundleId: string,
     feedbackId: string,
   ): Promise<FeedbackRecord | null> {
+    const bid = guardBundleId(bundleId);
     const id = guardOpaqueId(feedbackId, "feedback_id");
-    const key = `${this.feedbackRootPrefix}${bundleId}/${id}.json`;
+    const key = `${this.feedbackRootPrefix}${bid}/${id}.json`;
     const obj = await this.bucket.get(key);
     if (!obj) return null;
     const text = new TextDecoder().decode(await obj.arrayBuffer());
@@ -317,7 +333,8 @@ export class R2BundleStore implements BundleStore {
     bundleId: string,
     filter: FeedbackListFilter = {},
   ): Promise<FeedbackListResult> {
-    const base = `${this.feedbackRootPrefix}${bundleId}/`;
+    const bid = guardBundleId(bundleId);
+    const base = `${this.feedbackRootPrefix}${bid}/`;
     const items: FeedbackRecord[] = [];
     let cursor: string | undefined;
     do {
@@ -331,7 +348,7 @@ export class R2BundleStore implements BundleStore {
         } catch {
           continue;
         }
-        const record = await this.getFeedback(bundleId, id);
+        const record = await this.getFeedback(bid, id);
         if (record) items.push(record);
       }
       cursor = page.truncated ? page.cursor : undefined;
@@ -343,8 +360,8 @@ export class R2BundleStore implements BundleStore {
     bundleId: string,
     proposalId: string,
   ): ProposalHandle {
-    const draftPrefix = `${this.draftRootPrefix}${bundleId}/${proposalId}/`;
-    const bucket = this.bucket;
+    const bid = guardBundleId(bundleId);
+    const draftPrefix = `${this.draftRootPrefix}${bid}/${proposalId}/`;    const bucket = this.bucket;
     return {
       proposalId,
       draftPrefix,

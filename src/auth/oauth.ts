@@ -20,7 +20,17 @@ export function protectedResourceMetadata(
   return {
     resource,
     authorization_servers: config.oauthIssuer ? [config.oauthIssuer] : [],
-    scopes_supported: ["mcp:okf", "okf:read", "okf:write", "okf:feedback"],
+    scopes_supported: [
+      "mcp:okf",
+      "mcp:all",
+      "okf:read",
+      "okf:write",
+      "okf:feedback",
+      "okf:admin",
+      "okf:catalog:read",
+      "okf:catalog:write",
+      "okf:bundles:create",
+    ],
     bearer_methods_supported: ["header"],
     ...(config.oauthUpgradeUrl
       ? { resource_documentation: config.oauthUpgradeUrl }

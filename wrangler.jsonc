@@ -46,6 +46,28 @@
       }
     ]
   },
+  // ---------------------------------------------------------------------------
+  // Multi-tenant registry mode (optional). Uncomment to enable REGISTRY_DB.
+  // Requires OAUTH_JWKS_URL + OAUTH_ISSUER + OAUTH_AUDIENCE (fail-closed).
+  // Apply SQL with: npx wrangler d1 migrations apply okf-registry --remote
+  // Then POST /admin/registry/import (okf:admin) to seed OKF_BUNDLE_IDS.
+  //
+  // "d1_databases": [
+  //   {
+  //     "binding": "REGISTRY_DB",
+  //     "database_name": "okf-registry",
+  //     "database_id": "<your-d1-database-id>",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ],
+  //
+  // Cron purge for deleting/provisioning rows (only runs work when REGISTRY_DB
+  // is bound; safe to enable always):
+  //
+  // "triggers": {
+  //   "crons": ["*/10 * * * *"]
+  // },
+  // ---------------------------------------------------------------------------
   "vars": {
     "OKF_MAX_FRONTMATTER_BYTES": "65536",
     "OKF_MAX_FILE_BYTES": "1048576",
