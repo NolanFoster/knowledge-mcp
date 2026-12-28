@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `using-knowledge` guide bundle that teaches agents how to use the server, and startup instructions that point to it
 - Multi-tenant registry mode via optional D1 `REGISTRY_DB`: private/shared/public bundles, membership roles, paginated `list_bundles`, lazy `BundleIndexDO` creation, generation-checked queue consumer, cron purge, and MCP lifecycle tools (`create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`)
 - `POST /admin/registry/import` to seed `OKF_BUNDLE_IDS` into the registry with `legacy_write=1`
 - D1 `feedback_rate` fixed-window rate limiting for `submit_feedback` in registry mode
@@ -23,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `apply_draft` publishes entries as `stable`; it wrote `current`, which is not an OKF status, so `current_only` searches hid them
+- `search_knowledge` accepts plain questions and punctuation, and falls back to entries that match any word (with a warning) instead of returning nothing
+- `current_only` searches list a replacement entry once, not again for each retired entry it replaces
 - Registry lifecycle and rate-limit timestamps use the current time instead of the time the MCP session started
 - `list_feedback` own-items fallback covers all records, not only the first 50
 - Protected resource metadata is also served at `/.well-known/oauth-protected-resource/mcp`, and unknown paths return 404 instead of a 200 text page that clients could mistake for OAuth metadata
