@@ -15,6 +15,7 @@ interface Env {
   OAUTH_JWKS_URL?: string;
   OAUTH_UPGRADE_URL?: string;
   OAUTH_ISSUER?: string;
+  OKF_ALLOWED_SUBJECTS?: string;
   OKF_BUNDLE_IDS?: string;
   OKF_MAX_FRONTMATTER_BYTES?: string;
   OKF_MAX_FILE_BYTES?: string;

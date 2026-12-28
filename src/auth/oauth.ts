@@ -58,6 +58,7 @@ export async function authenticateRequest(
     );
   }
 
+  let verified: Principal | undefined;
   if (config.jwksUrl && bearer) {
     try {
       const { payload } = await jwtVerify(bearer, getJwks(config.jwksUrl), {
@@ -65,7 +66,7 @@ export async function authenticateRequest(
         issuer: config.oauthIssuer,
         algorithms: ["ES256", "RS256", "EdDSA"],
       });
-      return principalFromJwt(payload);
+      verified = principalFromJwt(payload);
     } catch (e) {
       // Fall through to static token if configured
       if (!config.authToken) {
@@ -80,6 +81,17 @@ export async function authenticateRequest(
         );
       }
     }
+  }
+
+  if (verified) {
+    if (config.allowedSubjects && !config.allowedSubjects.includes(verified.sub)) {
+      throw new AuthError(
+        403,
+        "access_denied",
+        "this account is not allowed to use this server",
+      );
+    }
+    return verified;
   }
 
   try {
@@ -128,5 +140,10 @@ export function authConfigFromEnv(
     jwksUrl: env.OAUTH_JWKS_URL,
     oauthUpgradeUrl: env.OAUTH_UPGRADE_URL,
     oauthIssuer: env.OAUTH_ISSUER,
+    allowedSubjects: env.OKF_ALLOWED_SUBJECTS?.trim()
+      ? env.OKF_ALLOWED_SUBJECTS.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined,
   };
 }

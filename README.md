@@ -63,6 +63,7 @@ MCP client config example:
 npm install
 npx wrangler login
 npx wrangler r2 bucket create okf-bundles
+npx wrangler queues create okf-dirty-paths
 npm run deploy
 ```
 
@@ -75,6 +76,8 @@ Set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle un
 | Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write` |
 | Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` so callers can `submit_feedback` without full write access |
 | OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, optional `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; every request needs a valid bearer token |
+
+**Bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**.
 
 Scopes:
 

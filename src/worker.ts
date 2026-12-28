@@ -43,6 +43,7 @@ export interface Env {
   OAUTH_JWKS_URL?: string;
   OAUTH_UPGRADE_URL?: string;
   OAUTH_ISSUER?: string;
+  OKF_ALLOWED_SUBJECTS?: string;
   OKF_BUNDLE_IDS?: string;
   OKF_DIRECT_WRITE_BUNDLES?: string;
   OKF_MAX_FRONTMATTER_BYTES?: string;
@@ -131,7 +132,10 @@ export default {
     const url = new URL(request.url);
     const auth = authConfigFromEnv(env as unknown as Record<string, string | undefined>);
 
-    if (url.pathname === "/.well-known/oauth-protected-resource") {
+    if (
+      url.pathname === "/.well-known/oauth-protected-resource" ||
+      url.pathname === "/.well-known/oauth-protected-resource/mcp"
+    ) {
       const resource = new URL("/mcp", url.origin).toString();
       return Response.json(protectedResourceMetadata(resource, auth));
     }
@@ -143,6 +147,8 @@ export default {
     const isMcp = url.pathname === "/mcp" || url.pathname.startsWith("/mcp/");
     const isReindex = url.pathname === "/admin/reindex" && request.method === "POST";
     if (!isMcp && !isReindex) {
+      // A 200 here would make clients take this text for OAuth metadata.
+      if (url.pathname !== "/") return new Response("Not found", { status: 404 });
       return new Response(
         "knowledge-mcp: OKF v0.3 MCP server. POST /mcp, GET /.well-known/oauth-protected-resource, GET /health",
         { status: 200, headers: { "content-type": "text/plain" } },

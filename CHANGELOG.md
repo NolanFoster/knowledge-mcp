@@ -14,8 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `audit_bundle` default checks include `feedback` (open items surfaced as findings with untrusted-wrapped summaries)
 - OAuth scope `okf:feedback` (advertised in RFC 9728 `scopes_supported`); static-token env `OKF_ALLOW_FEEDBACK` for feedback without full write access
 
+### Fixed
+
+- Protected resource metadata is also served at `/.well-known/oauth-protected-resource/mcp`, and unknown paths return 404 instead of a 200 text page that clients could mistake for OAuth metadata
+- JWKS can be fetched from an issuer on the same Cloudflare account (`global_fetch_strictly_public`)
+
 ### Security
 
+- `OKF_ALLOWED_SUBJECTS` limits OAuth access to listed token subjects
 - Feedback submission requires `okf:write`, `mcp:okf`, or `okf:feedback` (OAuth) / `OKF_ALLOW_WRITES` or `OKF_ALLOW_FEEDBACK` (static token); resolving feedback still needs `okf:write`
 - Feedback and draft FS paths use the same symlink/ancestor `realpath` guards as live bundle writes
 

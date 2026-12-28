@@ -159,6 +159,7 @@ beforeAll(async () => {
       OAUTH_JWKS_URL: plain(jwksUrl),
       OAUTH_ISSUER: plain(ISSUER),
       OAUTH_AUDIENCE: plain(AUDIENCE),
+      OKF_ALLOWED_SUBJECTS: plain("alice, bob,ops"),
       OKF_BUNDLE_IDS: plain("finance"),
       OKF_DIRECT_WRITE_BUNDLES: plain("finance"),
     },
@@ -181,6 +182,28 @@ describe("Worker auth (review items 1 and 7)", () => {
     expect(res.headers.get("www-authenticate")).toContain(
       "/.well-known/oauth-protected-resource",
     );
+  });
+
+  it("subjects outside OKF_ALLOWED_SUBJECTS are 403 on every route", async () => {
+    const stranger = await token("mallory", "okf:read okf:write");
+    expect((await rpc(stranger, "initialize", {})).status).toBe(403);
+    const reindex = await fetch(new URL("/admin/reindex?bundle=finance", base), {
+      method: "POST",
+      headers: { authorization: `Bearer ${stranger}` },
+    });
+    expect(reindex.status).toBe(403);
+    expect(await reindex.json()).toMatchObject({ error: "access_denied" });
+  });
+
+  it("serves metadata at both well-known paths and 404s unknown ones", async () => {
+    for (const suffix of ["", "/mcp"]) {
+      const res = await fetch(
+        new URL(`/.well-known/oauth-protected-resource${suffix}`, base),
+      );
+      expect(await res.json()).toMatchObject({ authorization_servers: [ISSUER] });
+    }
+    const other = await fetch(new URL("/.well-known/oauth-authorization-server", base));
+    expect(other.status).toBe(404);
   });
 
   it("POST /admin/reindex requires a token with okf:write", async () => {
