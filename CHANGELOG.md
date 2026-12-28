@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Startup instructions and guide say that bundles set to direct write skip the draft step
 - `apply_draft` publishes entries as `stable`; it wrote `current`, which is not an OKF status, so `current_only` searches hid them
 - `search_knowledge` accepts plain questions and punctuation, and falls back to entries that match any word (with a warning) instead of returning nothing
 - `current_only` searches list a replacement entry once, not again for each retired entry it replaces
