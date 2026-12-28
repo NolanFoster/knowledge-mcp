@@ -47,10 +47,21 @@ export interface PutDraftOptions {
   baseEtag?: string | null;
 }
 
+/** Options when opening a new staged proposal. */
+export interface OpenProposalOptions {
+  /** Account (or principal) sub that staged this proposal. */
+  createdBy?: string;
+}
+
 /** Recorded base revision for a staged draft path. */
 export interface DraftBaseMeta {
   /** Live ETag at staging time, or null if the path did not exist. */
   baseEtag: string | null;
+}
+
+/** Per-proposal metadata stored alongside staged drafts. */
+export interface ProposalMeta {
+  createdBy?: string;
 }
 
 export interface ProposalHandle {
@@ -70,6 +81,9 @@ export interface ProposalHandle {
 /** Filename for per-proposal draft base-revision metadata (excluded from draft paths). */
 export const DRAFT_BASE_META_FILENAME = "_okf_base.json";
 
+/** Filename for per-proposal metadata such as created_by (excluded from draft paths). */
+export const PROPOSAL_META_FILENAME = "_okf_proposal.json";
+
 export type DraftBaseManifest = Record<string, DraftBaseMeta>;
 
 /** Normalize putDraft's third argument (opts object or legacy contentType string). */
@@ -81,8 +95,16 @@ export function normalizePutDraftOpts(
   return opts;
 }
 
+export function isDraftMetaFilename(name: string): boolean {
+  return name === DRAFT_BASE_META_FILENAME || name === PROPOSAL_META_FILENAME;
+}
+
 export function isDraftContentPath(rel: string): boolean {
-  return rel !== DRAFT_BASE_META_FILENAME && !rel.endsWith(`/${DRAFT_BASE_META_FILENAME}`);
+  if (!rel) return false;
+  if (isDraftMetaFilename(rel)) return false;
+  const slash = rel.lastIndexOf("/");
+  const base = slash >= 0 ? rel.slice(slash + 1) : rel;
+  return !isDraftMetaFilename(base);
 }
 
 /** Staged draft proposal summary (outside the live bundle root). */
@@ -90,6 +112,8 @@ export interface ProposalSummary {
   proposalId: string;
   paths: string[];
   updatedAt: string;
+  /** Present when the proposal was staged with a known creator. */
+  createdBy?: string;
 }
 
 export type FeedbackKind =
@@ -153,7 +177,10 @@ export interface BundleStore {
   getRevision(bundleId: string): Promise<string>;
   getCursor(bundleId: string): Promise<string>;
   watchChanges(bundleId: string, cursor?: string): Promise<WatchHandle>;
-  openProposal?(bundleId: string): Promise<ProposalHandle>;
+  openProposal?(
+    bundleId: string,
+    opts?: OpenProposalOptions,
+  ): Promise<ProposalHandle>;
 
   /** List staged proposals for a bundle (outside live root). */
   listProposals?(bundleId: string): Promise<ProposalSummary[]>;

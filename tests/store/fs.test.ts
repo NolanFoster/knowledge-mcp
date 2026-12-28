@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FsBundleStore } from "../../src/store/fs.js";
+import { MemoryBundleStore } from "../../src/store/memory.js";
 import { PathGuardError } from "../../src/okf/paths.js";
 
 describe("FsBundleStore symlink escape", () => {
@@ -143,18 +144,52 @@ describe("FsBundleStore drafts and feedback path guards", () => {
   });
 
   it("lists and deletes proposals without touching the live bundle", async () => {
-    const proposal = await store.openProposal!("finance");
+    const proposal = await store.openProposal!("finance", {
+      createdBy: "alice",
+    });
     await proposal.putDraft(
       "notes/a.md",
       new TextEncoder().encode("---\ntype: Note\n---\n"),
     );
     const listed = await store.listProposals!("finance");
-    expect(listed.some((p) => p.proposalId === proposal.proposalId)).toBe(true);
+    const summary = listed.find((p) => p.proposalId === proposal.proposalId);
+    expect(summary).toBeTruthy();
+    expect(summary?.createdBy).toBe("alice");
+    expect(summary?.paths.includes("_okf_proposal.json")).toBe(false);
+    expect(
+      existsSync(
+        path.join(draftsRoot, "finance", proposal.proposalId, "_okf_proposal.json"),
+      ),
+    ).toBe(true);
     const deleted = await store.deleteProposal!(
       "finance",
       proposal.proposalId,
     );
     expect(deleted.deleted).toContain("notes/a.md");
     expect(await store.listFiles("finance")).toEqual(["ok.md"]);
+  });
+});
+
+describe("MemoryBundleStore proposal createdBy", () => {
+  it("records createdBy on openProposal and returns it from listProposals", async () => {
+    const store = new MemoryBundleStore(["finance"]);
+    const proposal = await store.openProposal!("finance", {
+      createdBy: "bob",
+    });
+    await proposal.putDraft(
+      "notes/a.md",
+      new TextEncoder().encode("---\ntype: Note\n---\n"),
+    );
+    const listed = await store.listProposals!("finance");
+    expect(listed).toEqual([
+      expect.objectContaining({
+        proposalId: proposal.proposalId,
+        createdBy: "bob",
+        paths: ["notes/a.md"],
+      }),
+    ]);
+    expect((await proposal.listDrafts()).includes("_okf_proposal.json")).toBe(
+      false,
+    );
   });
 });

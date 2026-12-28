@@ -18,7 +18,7 @@ sources:
 
 # Steps
 
-1. `list_drafts` with the bundle shows what is waiting. Add `proposal_id` to get the text and a diff against the live entry.
+1. `list_drafts` with the bundle shows what is waiting. Contributors only see drafts they staged; editors and owners see everyone's. Add `proposal_id` to get the text and a diff against the live entry.
 2. Show the user what will change. Skip this only if they already asked you to publish.
 3. `apply_draft` makes it live, sets `status: stable`, and adds a line to the bundle's `log.md`.
 4. `read_concept` to confirm it.

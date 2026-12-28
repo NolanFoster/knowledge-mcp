@@ -26,8 +26,8 @@ sources:
 | Role | Can do |
 | --- | --- |
 | reader | Search and read |
-| contributor | Also send feedback, stage drafts and see drafts |
-| editor | Also apply drafts, edit directly, handle feedback and list members |
+| contributor | Also send feedback, stage drafts and see their own drafts |
+| editor | Also see every draft, apply drafts, edit directly, handle feedback and list members |
 | owner | Also rename, share, remove people and delete |
 
 Give the lowest role that does the job. An app's own permissions still apply: an owner who connected it with read access only cannot write through it.

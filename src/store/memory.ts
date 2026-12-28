@@ -10,7 +10,9 @@ import {
   type DraftBaseMeta,
   type FileContent,
   type FileHead,
+  type OpenProposalOptions,
   type ProposalHandle,
+  type ProposalMeta,
   type ProposalSummary,
   type PutResult,
   type DeleteResult,
@@ -31,6 +33,8 @@ export class MemoryBundleStore implements BundleStore {
   private readonly drafts = new Map<string, Map<string, MemFile>>();
   /** Per-proposal base revisions keyed like drafts (`bundleId/proposalId`). */
   private readonly draftBases = new Map<string, Map<string, DraftBaseMeta>>();
+  /** Per-proposal metadata keyed like drafts (`bundleId/proposalId`). */
+  private readonly proposalMeta = new Map<string, ProposalMeta>();
   private readonly feedback = new Map<string, Map<string, FeedbackRecord>>();
   private readonly cursors = new Map<string, string>();
   private readonly changes = new Map<
@@ -160,8 +164,15 @@ export class MemoryBundleStore implements BundleStore {
     };
   }
 
-  async openProposal(bundleId: string): Promise<ProposalHandle> {
+  async openProposal(
+    bundleId: string,
+    opts?: OpenProposalOptions,
+  ): Promise<ProposalHandle> {
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const key = `${bundleId}/${proposalId}`;
+    if (opts?.createdBy) {
+      this.proposalMeta.set(key, { createdBy: opts.createdBy });
+    }
     return this.makeProposalHandle(bundleId, proposalId);
   }
 
@@ -182,6 +193,7 @@ export class MemoryBundleStore implements BundleStore {
         proposalId,
         paths: files.map(([p]) => p).sort(),
         updatedAt,
+        createdBy: this.proposalMeta.get(key)?.createdBy,
       });
     }
     return out.sort((a, b) => a.proposalId.localeCompare(b.proposalId));
@@ -211,12 +223,16 @@ export class MemoryBundleStore implements BundleStore {
       const existed = map.delete(rel);
       this.draftBases.get(key)?.delete(rel);
       if (this.draftBases.get(key)?.size === 0) this.draftBases.delete(key);
-      if (map.size === 0) this.drafts.delete(key);
+      if (map.size === 0) {
+        this.drafts.delete(key);
+        this.proposalMeta.delete(key);
+      }
       return { deleted: existed ? [rel] : [] };
     }
     const deleted = [...map.keys()].sort();
     this.drafts.delete(key);
     this.draftBases.delete(key);
+    this.proposalMeta.delete(key);
     return { deleted };
   }
 
