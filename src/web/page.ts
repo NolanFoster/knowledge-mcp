@@ -136,7 +136,7 @@ th,td { text-align:start; vertical-align:top; padding:8px 16px 8px 0; border-bot
 #toast span { background:linear-gradient(#36413f,#1f2726); color:#fff; border:1px solid #0b0f0f; border-radius:12px; padding:12px 18px; font-weight:600; box-shadow:inset 0 1px 0 rgb(255 255 255 / .2),0 6px 16px rgb(0 0 0 / .35); }
 #toast:empty { display:none; }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
-@media (forced-colors:active) { nav.tabs a[aria-current] { border-color:Highlight; } label.check input { appearance:auto; } label.check input::before { display:none; } }
+@media (forced-colors:active) { nav.tabs a[aria-current] { forced-color-adjust:none; background:Highlight; color:HighlightText; } label.check input { appearance:auto; } label.check input::before { display:none; } }
 `;
 
 const SCRIPT = String.raw`
