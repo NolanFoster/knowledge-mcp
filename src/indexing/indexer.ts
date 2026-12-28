@@ -346,6 +346,14 @@ export class BundleIndexer {
     return row ?? null;
   }
 
+  /** What a table of contents needs, without bodies. */
+  listSummaries(): Array<Record<string, unknown>> {
+    return this.db.all(
+      `SELECT id, path, type, title, description, status, trust_tier, freshness
+       FROM concepts ORDER BY path`,
+    );
+  }
+
   listConcepts(): Array<Record<string, unknown>> {
     return this.db.all(`SELECT * FROM concepts`);
   }

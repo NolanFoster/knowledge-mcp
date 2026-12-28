@@ -83,6 +83,10 @@ export class BundleIndexCore implements BundleIndexClient {
     return this.indexer.listEdges(conceptId);
   }
 
+  async listSummaries(): Promise<IndexRow[]> {
+    return this.indexer.listSummaries();
+  }
+
   async listConcepts(): Promise<IndexRow[]> {
     return this.indexer.listConcepts();
   }

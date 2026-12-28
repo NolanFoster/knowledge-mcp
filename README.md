@@ -70,6 +70,10 @@ npx wrangler queues create okf-dirty-paths
 npm run deploy
 ```
 
+### Automatic deploys
+
+Connect the repository to the Worker with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) (Worker → Settings → Builds). The hosted instance uses build command `npm run ci` and deploy command `npx wrangler deploy -c wrangler.production.jsonc`. For your own registry instance, put your database id in that file. D1 migrations and guide bundle uploads are not part of the deploy.
+
 ### Legacy mode (default)
 
 Without a `REGISTRY_DB` D1 binding, behavior is unchanged: set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>` with a token that has `okf:write`. Each bundle's index lives in its own `BundleIndexDO`; bundles listed in `OKF_DIRECT_WRITE_BUNDLES` accept `direct: true` writes.
@@ -115,7 +119,7 @@ Lifecycle MCP tools (registry only): `create_bundle`, `update_bundle`, `delete_b
 | --- | --- | --- |
 | Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write`. No effect on writes/feedback in registry mode. |
 | Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` in legacy/static-token mode only |
-| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode |
+| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode. If the server has several addresses, list each `https://<host>/mcp` in `OAUTH_AUDIENCE`, comma-separated |
 
 **In legacy mode, bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**. It also works in registry mode, where it limits who can sign in at all.
 
@@ -157,6 +161,21 @@ RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or inval
 | `OKF_MAX_BUNDLE_FILES` | 10000 |
 
 When a bundle-byte or bundle-file cap trips mid-reindex, the index is marked `degraded` and a warning is recorded in `sync_state.warnings` (surfaced by `list_bundles`, `search_knowledge`, and `audit_bundle`).
+
+## Web page
+
+`/bundles` is a small page for people: browse and search bundles, read entries, publish or discard drafts, close feedback, and manage names, access and deletion. What someone can do follows their role, exactly as over MCP. It needs registry mode and is off until `WEB_CLIENT_ID` is set.
+
+1. Register a public OAuth client at your issuer (PKCE, no secret) with redirect URI `https://<host>/bundles/callback` and scopes `okf:read okf:feedback okf:write`.
+2. Set `WEB_CLIENT_ID` to its client id.
+
+| Variable | Purpose |
+| --- | --- |
+| `WEB_CLIENT_ID` | OAuth client id of the page; unset disables it |
+| `OKF_ADMIN_SUBJECTS` | Comma-separated token subjects that can create, edit and delete catalog bundles on this page. Not applied to MCP connections, so agents never get it. It has no effect on other people's private bundles |
+| `OKF_SUBJECT_FROM_EMAIL` | `sha256` if the issuer's `sub` is the SHA-256 hex of the lowercase email, which allows sharing by email address |
+
+Tokens stay in HttpOnly cookies, and entry text is always shown as text, never as HTML.
 
 ## Guide bundle for agents
 

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `OAUTH_AUDIENCE` accepts a comma-separated list, for servers reached at several addresses
+- `/bundles` web page to browse bundles and entries, publish drafts, close feedback and manage access; `OKF_ADMIN_SUBJECTS` can manage catalog bundles there
 - `using-knowledge` guide bundle that teaches agents how to use the server, and startup instructions that point to it
 - Multi-tenant registry mode via optional D1 `REGISTRY_DB`: private/shared/public bundles, membership roles, paginated `list_bundles`, lazy `BundleIndexDO` creation, generation-checked queue consumer, cron purge, and MCP lifecycle tools (`create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`)
 - `POST /admin/registry/import` to seed `OKF_BUNDLE_IDS` into the registry with `legacy_write=1`
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Startup instructions and guide say that bundles set to direct write skip the draft step
+- Draft and `dry_run` diffs show only the lines that changed; one added line used to mark everything after it as changed
 - `apply_draft` publishes entries as `stable`; it wrote `current`, which is not an OKF status, so `current_only` searches hid them
 - `search_knowledge` accepts plain questions and punctuation, and falls back to entries that match any word (with a warning) instead of returning nothing
 - `current_only` searches list a replacement entry once, not again for each retired entry it replaces

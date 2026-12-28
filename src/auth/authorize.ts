@@ -22,8 +22,8 @@ export interface AuthConfig {
    * Feedback records live outside the live bundle root.
    */
   allowFeedback?: boolean;
-  /** OAuth audience for this resource. */
-  oauthAudience?: string;
+  /** Accepted token audiences: one per address this server is reached at. */
+  oauthAudience?: string[];
   /** JWKS URL */
   jwksUrl?: string;
   /** Optional upgrade URL for insufficient_scope WWW-Authenticate. */

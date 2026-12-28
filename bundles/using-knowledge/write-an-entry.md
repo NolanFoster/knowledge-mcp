@@ -67,4 +67,6 @@ Keep the file so that links still work. Call `revise_concept` with `direct: true
 
 # Next
 
-Both tools stage a draft. Nothing is live until it is applied: see [review-and-publish](review-and-publish.md).
+Both tools normally stage a draft, which is not live until it is applied: see [review-and-publish](review-and-publish.md).
+
+A bundle can be set to direct write. There, both tools change the live entry at once, even without `direct`, and no draft is made. Nothing in `list_bundles` shows this, so call them with `dry_run: true` first and show the user the result, unless they already asked you to publish. The reply to the real call says `staged: true` for a draft and `written: true` for a live change.

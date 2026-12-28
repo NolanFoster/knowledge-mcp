@@ -29,4 +29,4 @@ Read the one entry that matches the task. Each stands on its own.
 
 - **Bundle**: a collection of entries with its own access list. Tools take its `id` from `list_bundles`, not its title.
 - **Entry** (the tools say *concept*): one Markdown file. Its id is its path without `.md`.
-- **Draft**: a staged change. It is not in the live bundle or in search until it is applied.
+- **Draft**: a staged change. It is not in the live bundle or in search until it is applied. Bundles set to direct write skip this step.
