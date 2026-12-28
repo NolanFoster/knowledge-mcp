@@ -5,7 +5,10 @@ import type { Principal } from "../../src/auth/authorize.js";
 import { KnowledgeService } from "../../src/mcp/service.js";
 import { RegistryDirectory } from "../../src/registry/directory.js";
 import { BundleLifecycle } from "../../src/registry/lifecycle.js";
-import { DEFAULT_REGISTRY_CONFIG } from "../../src/registry/types.js";
+import {
+  DEFAULT_REGISTRY_CONFIG,
+  type RegistryEnvConfig,
+} from "../../src/registry/types.js";
 import { SqliteD1Database } from "../helpers/sqlite-d1.js";
 import { BundleIndexCore } from "../../src/indexing/core.js";
 import { NodeSqlDb } from "../../src/indexing/node-sql-db.js";
@@ -13,6 +16,12 @@ import type { BundleIndexClient } from "../../src/indexing/client.js";
 
 function oauth(scopes: string[], sub: string): Principal {
   return { sub, scopes: new Set(scopes), authMode: "oauth" };
+}
+
+function registryConfig(
+  overrides: Partial<RegistryEnvConfig> = {},
+): RegistryEnvConfig {
+  return { ...DEFAULT_REGISTRY_CONFIG, ...overrides };
 }
 
 const concept = `---
@@ -27,11 +36,15 @@ status: draft
 Hello draft
 `;
 
-async function registryService(bundleId = "docs"): Promise<{
+async function registryService(
+  bundleId = "docs",
+  config: RegistryEnvConfig = DEFAULT_REGISTRY_CONFIG,
+): Promise<{
   service: KnowledgeService;
   store: MemoryBundleStore;
   db: SqliteD1Database;
   now: number;
+  directory: RegistryDirectory;
 }> {
   const db = SqliteD1Database.openMigrated();
   const store = new MemoryBundleStore([bundleId]);
@@ -70,9 +83,9 @@ Live body
     db,
     store,
     indexFactory,
-    config: DEFAULT_REGISTRY_CONFIG,
+    config,
   });
-  const life = new BundleLifecycle(db, directory, store, DEFAULT_REGISTRY_CONFIG);
+  const life = new BundleLifecycle(db, directory, store, config);
   const now = Date.parse("2026-06-20T12:00:00Z");
   await life.adminCreateCatalogBundle(oauth(["okf:admin"], "admin"), {
     id: bundleId,
@@ -82,10 +95,56 @@ Live body
   const service = new KnowledgeService({
     directory,
     registryDb: db,
-    registryConfig: DEFAULT_REGISTRY_CONFIG,
+    registryConfig: config,
     nowMs: now,
   });
-  return { service, store, db, now };
+  return { service, store, db, now, directory };
+}
+
+async function privateBundleService(
+  config: RegistryEnvConfig = DEFAULT_REGISTRY_CONFIG,
+): Promise<{
+  service: KnowledgeService;
+  store: MemoryBundleStore;
+  bundleId: string;
+  owner: Principal;
+  admin: Principal;
+}> {
+  const db = SqliteD1Database.openMigrated();
+  const store = new MemoryBundleStore([]);
+  const indexCache = new Map<string, BundleIndexClient>();
+  const indexFactory = (id: string) => {
+    let idx = indexCache.get(id);
+    if (!idx) {
+      idx = new BundleIndexCore({
+        bundleId: id,
+        store,
+        db: new NodeSqlDb(":memory:"),
+        batchSize: 50,
+      });
+      indexCache.set(id, idx);
+    }
+    return idx;
+  };
+  const directory = new RegistryDirectory({
+    db,
+    store,
+    indexFactory,
+    config,
+  });
+  const now = Date.parse("2026-06-20T12:00:00Z");
+  const service = new KnowledgeService({
+    directory,
+    registryDb: db,
+    registryConfig: config,
+    nowMs: now,
+  });
+  const owner = oauth(["okf:write", "okf:read"], "owner-1");
+  const admin = oauth(["okf:admin", "okf:read"], "ops-admin");
+  const { id: bundleId } = await service.createBundle(owner, {
+    title: "Private notes",
+  });
+  return { service, store, bundleId, owner, admin };
 }
 
 async function grantMember(
@@ -257,6 +316,66 @@ describe("list_drafts visibility (registry)", () => {
     expect(daveList.drafts?.map((d) => d.proposal_id).sort()).toEqual(
       [aliceId, carolId].sort(),
     );
+  });
+
+  it("non-member admin with OKF_ADMIN_PRIVATE_READ sees all private drafts", async () => {
+    const { service, store, bundleId, owner, admin } = await privateBundleService(
+      registryConfig({ adminPrivateRead: true }),
+    );
+
+    const ownerDraft = await service.proposeConcept(owner, {
+      bundle: bundleId,
+      path: "notes/owner.md",
+      content: concept,
+      sources: [{ resource: "https://example.com/src" }],
+    });
+    const ownerId = (ownerDraft as { proposal_id: string }).proposal_id;
+
+    const legacy = await store.openProposal!(bundleId);
+    await legacy.putDraft(
+      "notes/legacy.md",
+      new TextEncoder().encode(concept),
+    );
+
+    const listed = await service.listDrafts(admin, { bundle: bundleId });
+    expect(listed.drafts?.map((d) => d.proposal_id).sort()).toEqual(
+      [ownerId, legacy.proposalId].sort(),
+    );
+
+    const ownerDetail = await service.listDrafts(admin, {
+      bundle: bundleId,
+      proposal_id: ownerId,
+    });
+    expect(ownerDetail.paths).toContain("notes/owner.md");
+    expect(ownerDetail.created_by).toBe("owner-1");
+
+    const legacyDetail = await service.listDrafts(admin, {
+      bundle: bundleId,
+      proposal_id: legacy.proposalId,
+    });
+    expect(legacyDetail.paths).toContain("notes/legacy.md");
+    expect(legacyDetail.created_by).toBeNull();
+  });
+
+  it("non-member admin without OKF_ADMIN_PRIVATE_READ is hidden from private drafts", async () => {
+    const { service, bundleId, owner, admin } = await privateBundleService(
+      registryConfig({ adminPrivateRead: false }),
+    );
+
+    const ownerDraft = await service.proposeConcept(owner, {
+      bundle: bundleId,
+      path: "notes/owner.md",
+      content: concept,
+      sources: [{ resource: "https://example.com/src" }],
+    });
+    const ownerId = (ownerDraft as { proposal_id: string }).proposal_id;
+
+    await expect(
+      service.listDrafts(admin, { bundle: bundleId }),
+    ).rejects.toThrow(`unknown bundle: ${bundleId}`);
+    await expect(
+      service.listDrafts(admin, { bundle: bundleId, proposal_id: ownerId }),
+    ).rejects.toThrow(`unknown bundle: ${bundleId}`);
   });
 });
 

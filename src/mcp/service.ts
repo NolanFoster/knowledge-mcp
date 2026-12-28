@@ -993,17 +993,27 @@ export class KnowledgeService {
       proposal_id?: string;
     },
   ) {
-    // Registry: writers (editor/owner/admin) see all drafts; propose-only
-    // callers see only their own. Legacy mode is unchanged (read + unscoped).
+    // Registry: authorize drafts_read first (including non-member admins when
+    // OKF_ADMIN_PRIVATE_READ=true). Then probe write for all-drafts visibility;
+    // propose-only callers stay own-only. Legacy mode is unchanged.
     let rt: AuthorizedRuntime;
     let ownOnly = false;
     if (this.directory.mode === "registry") {
+      rt = await this.rt(principal, args.bundle, "drafts_read");
       try {
-        rt = await this.rt(principal, args.bundle, "write");
+        await this.rt(principal, args.bundle, "write");
       } catch (e) {
         if (e instanceof AuthError && e.code === "insufficient_scope") {
-          rt = await this.rt(principal, args.bundle, "drafts_read");
           ownOnly = true;
+        } else if (
+          e instanceof Error &&
+          e.message.startsWith("unknown bundle:")
+        ) {
+          // Non-member admin on a private bundle: write is deny_hidden, but
+          // drafts_read (and feedback_review) may still be allowed under
+          // OKF_ADMIN_PRIVATE_READ. Confirm via feedback_review; otherwise
+          // rethrow the hidden denial.
+          await this.rt(principal, args.bundle, "feedback_review");
         } else {
           throw e;
         }
