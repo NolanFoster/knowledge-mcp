@@ -235,9 +235,8 @@ export class BundleIndexer {
     const currentOnly = opts?.currentOnly ?? false;
     const state = this.getSyncState();
 
-    let rows: Array<Record<string, unknown>>;
-    try {
-      rows = this.db.all(
+    const match = (fts: string) =>
+      this.db.all(
         `SELECT c.id, c.path, c.type, c.title, c.description, c.status,
                 c.trust_tier, c.freshness, c.superseded_by, c.sources_json,
                 snippet(concepts_fts, 2, '«', '»', '…', 24) AS snippet,
@@ -247,31 +246,37 @@ export class BundleIndexer {
          WHERE concepts_fts MATCH ?
          ORDER BY rank
          LIMIT ?`,
-        query,
+        fts,
         limit * 3,
       );
+
+    let rows: Array<Record<string, unknown>> = [];
+    let valid = true;
+    let relaxed = false;
+    try {
+      rows = match(query);
     } catch {
-      // Fallback LIKE search when FTS query is invalid
-      const like = `%${query.replace(/%/g, "")}%`;
-      rows = this.db.all(
-        `SELECT id, path, type, title, description, status, trust_tier, freshness,
-                superseded_by, sources_json,
-                substr(body, 1, 160) AS snippet,
-                0 AS rank
-         FROM concepts
-         WHERE title LIKE ? OR description LIKE ? OR body LIKE ?
-         LIMIT ?`,
-        like,
-        like,
-        like,
-        limit * 3,
-      );
+      valid = false;
+    }
+    // Questions and punctuation are not FTS5 syntax, and FTS5 wants every word to
+    // match. A valid query that uses operators is taken at its word.
+    if (rows.length === 0 && !(valid && usesFtsSyntax(query))) {
+      const terms = searchTerms(query);
+      if (terms.length > 0) {
+        rows = match(terms.join(" "));
+        if (rows.length === 0 && terms.length > 1) {
+          rows = match(terms.join(" OR "));
+          relaxed = rows.length > 0;
+        }
+      }
     }
 
     const results: Array<Record<string, unknown>> = [];
     const missingSources: string[] = [];
 
+    const seen = new Set<string>();
     for (const row of rows) {
+      if (seen.has(String(row.id))) continue;
       if (currentOnly) {
         const status = String(row.status ?? "stable");
         if (status !== "stable" && status !== "") {
@@ -282,7 +287,8 @@ export class BundleIndexer {
               String(row.superseded_by).replace(/^\//, ""),
               String(row.superseded_by).replace(/^\//, "").replace(/\.md$/, ""),
             );
-            if (repl) {
+            if (repl && !seen.has(String(repl.id))) {
+              seen.add(String(repl.id));
               results.push({
                 ...repl,
                 snippet: row.snippet,
@@ -297,6 +303,7 @@ export class BundleIndexer {
 
       const sourcesMissingFlag = sourcesMissing(row.sources_json);
       if (sourcesMissingFlag) missingSources.push(String(row.id));
+      seen.add(String(row.id));
       results.push({
         id: row.id,
         path: row.path,
@@ -318,6 +325,9 @@ export class BundleIndexer {
       index_status: state.status,
       warnings: [
         ...state.warnings,
+        ...(relaxed
+          ? ["no entry matches every word; showing entries that match any of them"]
+          : []),
         ...(missingSources.length
           ? [`missing sources on: ${missingSources.join(", ")}`]
           : []),
@@ -490,4 +500,25 @@ function sourcesMissing(sourcesJson: unknown): boolean {
   } catch {
     return true;
   }
+}
+
+const STOP_WORDS = new Set(
+  (
+    "a about an and any are as at be been by can could did do does for from had has have how i if in into is it its " +
+    "me my of on or our s should t that the their there these this to us was we were what when where which who why " +
+    "will with would you your"
+  ).split(" "),
+);
+
+function usesFtsSyntax(query: string): boolean {
+  return /["*:^(){}+]|\b(?:AND|OR|NOT|NEAR)\b/.test(query);
+}
+
+/** Words of a plain-language query, quoted for FTS5, without filler words. */
+function searchTerms(query: string): string[] {
+  const words = [
+    ...new Set(query.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []),
+  ].slice(0, 32);
+  const content = words.filter((w) => !STOP_WORDS.has(w));
+  return (content.length > 0 ? content : words).map((w) => `"${w}"`);
 }

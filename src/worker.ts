@@ -27,6 +27,7 @@ import {
 import { DurableObjectIndexClient } from "./indexing/do-client.js";
 import { R2BundleStore } from "./store/r2.js";
 import { KnowledgeService, type BundleRuntime } from "./mcp/service.js";
+import { SERVER_INSTRUCTIONS } from "./mcp/instructions.js";
 import { registerOkfResources, registerOkfTools } from "./mcp/tools.js";
 import { capsFromEnv } from "./okf/caps.js";
 import { guardBundlePath } from "./okf/paths.js";
@@ -113,7 +114,10 @@ function assertLegacyBundleIds(ids: string[]): void {
 
 /** Per-session MCP Durable Object. Tools act as the principal stored in the session props. */
 export class KnowledgeMcp extends McpAgent<Env, Record<string, never>, SessionProps> {
-  server = new McpServer({ name: "knowledge-mcp", version: "0.3.0" });
+  server = new McpServer(
+    { name: "knowledge-mcp", version: "0.3.0" },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
   initialState = {};
 
   async init(): Promise<void> {

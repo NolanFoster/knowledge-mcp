@@ -1040,7 +1040,7 @@ export class KnowledgeService {
       proposal_id: string;
       path?: string;
       ifMatch?: string;
-      promote_status?: "current" | "draft";
+      promote_status?: "stable" | "current" | "draft";
     },
   ) {
     const rt = await this.rt(principal, args.bundle, "write");
@@ -1064,7 +1064,9 @@ export class KnowledgeService {
       throw new Error(`draft ${proposalId} has no staged files`);
     }
 
-    const promoteStatus = args.promote_status ?? "current";
+    // OKF only knows draft, stable and deprecated. "current" is an older name for
+    // stable; written as is, it would hide the concept from current_only searches.
+    const promoteStatus = args.promote_status === "draft" ? "draft" : "stable";
     const applied: Array<Record<string, unknown>> = [];
 
     for (const path of paths) {

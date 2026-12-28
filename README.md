@@ -19,7 +19,7 @@ Standalone **OKF v0.3** MCP server. Index Markdown knowledge bundles, search wit
 | Tool | Purpose |
 | --- | --- |
 | `list_bundles` | Bundle metadata + index status (registry: paginated `limit`/`cursor`) |
-| `search_knowledge` | Ranked FTS5 snippets, trust tier, freshness, `current_only` |
+| `search_knowledge` | Ranked FTS5 snippets for plain questions or FTS5 syntax, trust tier, freshness, `current_only` |
 | `read_concept` | Full Markdown in untrusted delimiters + links + attestation metadata |
 | `traverse_graph` | Hop-limited graph walk with cycle detection and caps |
 | `audit_bundle` | Summary counts + paginated findings (`feedback` check needs `feedback_review` in registry mode) |
@@ -29,7 +29,7 @@ Standalone **OKF v0.3** MCP server. Index Markdown knowledge bundles, search wit
 | `list_feedback` | List feedback; registry readers without review see only their own items |
 | `resolve_feedback` | Mark feedback resolved |
 | `list_drafts` | List staged proposals; pass `proposal_id` for content + unified diff |
-| `apply_draft` | Promote a staged proposal via write-through (`promote_status` defaults to `current`) |
+| `apply_draft` | Promote a staged proposal via write-through (`promote_status` defaults to `stable`) |
 | `discard_draft` | Delete a staged proposal without touching the live bundle |
 | `create_bundle` / `update_bundle` / `delete_bundle` | Private bundle lifecycle (registry) |
 | `share_bundle` / `revoke_bundle_access` / `list_bundle_members` | Membership (registry) |
@@ -157,6 +157,10 @@ RFC 9728 metadata: `GET /.well-known/oauth-protected-resource`. Missing or inval
 | `OKF_MAX_BUNDLE_FILES` | 10000 |
 
 When a bundle-byte or bundle-file cap trips mid-reindex, the index is marked `degraded` and a warning is recorded in `sync_state.warnings` (surfaced by `list_bundles`, `search_knowledge`, and `audit_bundle`).
+
+## Guide bundle for agents
+
+[`bundles/using-knowledge/`](bundles/using-knowledge/) teaches agents to use this server: finding and citing answers, judging trust, writing, publishing, sharing and fixing errors. The server's startup instructions point to it when it is listed. To offer it, upload it to `bundles/using-knowledge/` in R2, create a `shared` catalog bundle with that id (`admin_create_catalog_bundle`), then `POST /admin/reindex?bundle=using-knowledge`. For stdio, add `--bundle using-knowledge=./bundles/using-knowledge`.
 
 ## Example bundle
 

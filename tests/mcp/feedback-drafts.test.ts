@@ -306,10 +306,10 @@ describe("draft lifecycle", () => {
       proposal_id: proposalId,
     });
     expect(applied.applied[0]?.path).toBe("notes/new.md");
-    expect(applied.applied[0]?.status).toBe("current");
+    expect(applied.applied[0]?.status).toBe("stable");
 
     const live = await store.getFile("finance", "notes/new.md");
-    expect(live?.text).toMatch(/status:\s*current/);
+    expect(live?.text).toMatch(/status:\s*stable/);
     expect(await service.listDrafts(reader, { bundle: "finance" })).toEqual({
       drafts: [],
     });
@@ -318,7 +318,7 @@ describe("draft lifecycle", () => {
       bundle: "finance",
       id: "notes/new",
     });
-    expect(conceptRow.status).toBe("current");
+    expect(conceptRow.status).toBe("stable");
   });
 
   it("keeps draft on write-through conflict and cleans up only after success", async () => {

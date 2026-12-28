@@ -37,7 +37,9 @@ export function registerOkfTools(
     "Ranked FTS5 search over concepts with trust tier, freshness, current_only (follows superseded_by), missing-sources warnings, and index status.",
     {
       bundle: z.string().describe("Bundle id"),
-      query: z.string().describe("FTS5 query"),
+      query: z.string().describe(
+          "Plain words or a question; FTS5 syntax also works. If nothing matches every word, entries matching any word are returned with a warning.",
+        ),
       limit: z.number().int().positive().max(100).optional(),
       current_only: z
         .boolean()
@@ -260,13 +262,16 @@ export function registerOkfTools(
 
   server.tool(
     "apply_draft",
-    "Promote a staged proposal into the live bundle via write-through (validates Markdown, ifMatch, appends log.md). Defaults promote_status to current. Deletes staged files only after successful write.",
+    "Promote a staged proposal into the live bundle via write-through (validates Markdown, ifMatch, appends log.md). Defaults promote_status to stable. Deletes staged files only after successful write.",
     {
       bundle: z.string(),
       proposal_id: z.string(),
       path: z.string().optional(),
       ifMatch: z.string().optional(),
-      promote_status: z.enum(["current", "draft"]).optional(),
+      promote_status: z
+        .enum(["stable", "current", "draft"])
+        .optional()
+        .describe("current is an alias for stable"),
     },
     async (args) => {
       try {

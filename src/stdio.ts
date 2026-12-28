@@ -13,6 +13,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { FsBundleStore } from "./store/fs.js";
 import { createLocalKnowledgeService } from "./mcp/create-service.js";
+import { SERVER_INSTRUCTIONS } from "./mcp/instructions.js";
 import { registerOkfResources, registerOkfTools } from "./mcp/tools.js";
 import {
   authConfigFromEnv,
@@ -77,10 +78,10 @@ async function main(): Promise<void> {
 
   const principal: Principal = principalFromTokenMode(auth, auth.authToken);
 
-  const server = new McpServer({
-    name: "knowledge-mcp",
-    version: "0.3.0",
-  });
+  const server = new McpServer(
+    { name: "knowledge-mcp", version: "0.3.0" },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
 
   registerOkfTools(server, service, () => principal);
   registerOkfResources(server, service, () => principal);
