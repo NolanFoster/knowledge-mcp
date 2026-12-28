@@ -8,6 +8,7 @@ import { guardBundleId } from "../registry/ids.js";
 import {
   PreconditionFailedError,
   DRAFT_BASE_META_FILENAME,
+  PROPOSAL_META_FILENAME,
   guardOpaqueId,
   isDraftContentPath,
   normalizePutDraftOpts,
@@ -16,7 +17,9 @@ import {
   type DraftBaseMeta,
   type FileContent,
   type FileHead,
+  type OpenProposalOptions,
   type ProposalHandle,
+  type ProposalMeta,
   type ProposalSummary,
   type PutResult,
   type DeleteResult,
@@ -211,9 +214,18 @@ export class R2BundleStore implements BundleStore {
     return { cursor: this.cursors.get(bundleId) ?? start, changes };
   }
 
-  async openProposal(bundleId: string): Promise<ProposalHandle> {
+  async openProposal(
+    bundleId: string,
+    opts?: OpenProposalOptions,
+  ): Promise<ProposalHandle> {
     guardBundleId(bundleId);
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    if (opts?.createdBy) {
+      const draftPrefix = `${this.draftRootPrefix}${bundleId}/${proposalId}/`;
+      await writeR2ProposalMeta(this.bucket, draftPrefix, {
+        createdBy: opts.createdBy,
+      });
+    }
     return this.makeProposalHandle(bundleId, proposalId);
   }
 
@@ -233,7 +245,7 @@ export class R2BundleStore implements BundleStore {
         if (slash < 0) continue;
         const proposalId = rest.slice(0, slash);
         const rel = rest.slice(slash + 1);
-        if (!rel || !isDraftContentPath(rel)) continue;
+        if (!rel) continue;
         try {
           guardOpaqueId(proposalId, "proposal_id");
         } catch {
@@ -243,21 +255,31 @@ export class R2BundleStore implements BundleStore {
           paths: [],
           updatedAt: new Date(0).toISOString(),
         };
-        entry.paths.push(rel);
-        const uploaded = obj.uploaded?.toISOString?.();
-        if (uploaded && uploaded > entry.updatedAt) entry.updatedAt = uploaded;
+        if (isDraftContentPath(rel)) {
+          entry.paths.push(rel);
+          const uploaded = obj.uploaded?.toISOString?.();
+          if (uploaded && uploaded > entry.updatedAt) entry.updatedAt = uploaded;
+        }
+        // Keep proposal id visible when only metadata objects exist yet.
         byProposal.set(proposalId, entry);
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
 
-    return [...byProposal.entries()]
-      .map(([proposalId, v]) => ({
+    const out: ProposalSummary[] = [];
+    for (const [proposalId, v] of byProposal.entries()) {
+      const meta = await readR2ProposalMeta(
+        this.bucket,
+        `${base}${proposalId}/`,
+      );
+      out.push({
         proposalId,
         paths: [...new Set(v.paths)].sort(),
         updatedAt: v.updatedAt,
-      }))
-      .sort((a, b) => a.proposalId.localeCompare(b.proposalId));
+        createdBy: meta.createdBy,
+      });
+    }
+    return out.sort((a, b) => a.proposalId.localeCompare(b.proposalId));
   }
 
   async openProposalById(
@@ -284,6 +306,18 @@ export class R2BundleStore implements BundleStore {
       const rel = guardBundlePath(rawPath);
       await this.bucket.delete(draftPrefix + rel);
       await removeR2DraftBaseEntry(this.bucket, draftPrefix, rel);
+      const remaining = await this.makeProposalHandle(bid, id).listDrafts();
+      if (remaining.length === 0) {
+        // Drop leftover meta objects once the last content path is gone.
+        let cursor: string | undefined;
+        do {
+          const page = await this.bucket.list({ prefix: draftPrefix, cursor });
+          for (const obj of page.objects) {
+            await this.bucket.delete(obj.key);
+          }
+          cursor = page.truncated ? page.cursor : undefined;
+        } while (cursor);
+      }
       return { deleted: [rel] };
     }
     const deleted: string[] = [];
@@ -463,6 +497,48 @@ function paginateFeedback(
   const next =
     offset + limit < filtered.length ? String(offset + limit) : null;
   return { items: page, next_cursor: next, total: filtered.length };
+}
+
+async function readR2ProposalMeta(
+  bucket: R2Bucket,
+  draftPrefix: string,
+): Promise<ProposalMeta> {
+  const obj = await bucket.get(draftPrefix + PROPOSAL_META_FILENAME);
+  if (!obj) return {};
+  try {
+    const parsed = JSON.parse(
+      new TextDecoder().decode(await obj.arrayBuffer()),
+    ) as ProposalMeta;
+    if (!parsed || typeof parsed !== "object") return {};
+    const createdBy =
+      typeof parsed.createdBy === "string" && parsed.createdBy
+        ? parsed.createdBy
+        : undefined;
+    return createdBy ? { createdBy } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeR2ProposalMeta(
+  bucket: R2Bucket,
+  draftPrefix: string,
+  meta: ProposalMeta,
+): Promise<void> {
+  const key = draftPrefix + PROPOSAL_META_FILENAME;
+  if (!meta.createdBy) {
+    await bucket.delete(key);
+    return;
+  }
+  await bucket.put(
+    key,
+    new TextEncoder().encode(
+      JSON.stringify({ createdBy: meta.createdBy }, null, 2),
+    ),
+    {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    },
+  );
 }
 
 async function readR2DraftBaseManifest(

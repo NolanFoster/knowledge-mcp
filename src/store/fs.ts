@@ -19,6 +19,7 @@ import { guardBundlePath, PathGuardError } from "../okf/paths.js";
 import {
   PreconditionFailedError,
   DRAFT_BASE_META_FILENAME,
+  PROPOSAL_META_FILENAME,
   guardOpaqueId,
   isDraftContentPath,
   normalizePutDraftOpts,
@@ -27,7 +28,9 @@ import {
   type DraftBaseMeta,
   type FileContent,
   type FileHead,
+  type OpenProposalOptions,
   type ProposalHandle,
+  type ProposalMeta,
   type ProposalSummary,
   type PutResult,
   type DeleteResult,
@@ -174,9 +177,18 @@ export class FsBundleStore implements BundleStore {
     return { cursor: next, changes };
   }
 
-  async openProposal(bundleId: string): Promise<ProposalHandle> {
+  async openProposal(
+    bundleId: string,
+    opts?: OpenProposalOptions,
+  ): Promise<ProposalHandle> {
     this.root(bundleId);
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    if (opts?.createdBy) {
+      const draftPrefix = path.join(this.draftsRoot, bundleId, proposalId);
+      await mkdir(draftPrefix, { recursive: true });
+      const rootReal = await ensureRootReal(draftPrefix);
+      await writeProposalMeta(rootReal, { createdBy: opts.createdBy });
+    }
     return this.makeProposalHandle(bundleId, proposalId, true);
   }
 
@@ -212,7 +224,14 @@ export class FsBundleStore implements BundleStore {
           /* skip */
         }
       }
-      out.push({ proposalId, paths: paths.sort(), updatedAt });
+      let createdBy: string | undefined;
+      try {
+        const rootReal = await ensureRootReal(draftPrefix);
+        createdBy = (await readProposalMeta(rootReal)).createdBy;
+      } catch {
+        /* skip */
+      }
+      out.push({ proposalId, paths: paths.sort(), updatedAt, createdBy });
     }
     return out.sort((a, b) => a.proposalId.localeCompare(b.proposalId));
   }
@@ -248,6 +267,12 @@ export class FsBundleStore implements BundleStore {
       try {
         await rm(abs, { force: true });
         await removeDraftBaseEntry(rootReal, rel);
+        const remaining: string[] = [];
+        await walk(draftPrefix, draftPrefix, remaining, "");
+        if (remaining.filter(isDraftContentPath).length === 0) {
+          // Drop leftover meta once the last content path is gone.
+          await rm(draftPrefix, { recursive: true, force: true });
+        }
         return { deleted: [rel] };
       } catch {
         return { deleted: [] };
@@ -475,6 +500,37 @@ async function resolveUnderRoot(
 async function ensureRootReal(dir: string): Promise<string> {
   await mkdir(dir, { recursive: true });
   return realpath(dir);
+}
+
+async function readProposalMeta(rootReal: string): Promise<ProposalMeta> {
+  const abs = path.join(rootReal, PROPOSAL_META_FILENAME);
+  try {
+    const text = await readFile(abs, "utf8");
+    const parsed = JSON.parse(text) as ProposalMeta;
+    if (!parsed || typeof parsed !== "object") return {};
+    const createdBy =
+      typeof parsed.createdBy === "string" && parsed.createdBy
+        ? parsed.createdBy
+        : undefined;
+    return createdBy ? { createdBy } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeProposalMeta(
+  rootReal: string,
+  meta: ProposalMeta,
+): Promise<void> {
+  const abs = path.join(rootReal, PROPOSAL_META_FILENAME);
+  if (!meta.createdBy) {
+    await rm(abs, { force: true });
+    return;
+  }
+  await writeFile(
+    abs,
+    JSON.stringify({ createdBy: meta.createdBy }, null, 2),
+  );
 }
 
 async function readDraftBaseManifest(

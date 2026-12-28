@@ -155,7 +155,9 @@ describe("R2 feedback and draft prefixes", () => {
       (await store.listFeedback!("finance", { status: "open" })).items[0]?.id,
     ).toBe("fb_abc");
 
-    const proposal = await store.openProposal!("finance");
+    const proposal = await store.openProposal!("finance", {
+      createdBy: "alice",
+    });
     await proposal.putDraft("notes/a.md", enc("---\ntype: Note\n---\n"), {
       baseEtag: '"live-etag"',
     });
@@ -164,15 +166,25 @@ describe("R2 feedback and draft prefixes", () => {
         k.startsWith(`_drafts/finance/${proposal.proposalId}/`),
       ),
     ).toBe(true);
+    expect(
+      bucket.objects.has(
+        `_drafts/finance/${proposal.proposalId}/_okf_proposal.json`,
+      ),
+    ).toBe(true);
     expect(await proposal.getDraftBase("notes/a.md")).toEqual({
       baseEtag: '"live-etag"',
     });
     expect((await proposal.listDrafts()).includes("_okf_base.json")).toBe(false);
+    expect(
+      (await proposal.listDrafts()).includes("_okf_proposal.json"),
+    ).toBe(false);
 
     const listed = await store.listProposals!("finance");
     expect(listed[0]?.proposalId).toBe(proposal.proposalId);
     expect(listed[0]?.paths).toContain("notes/a.md");
     expect(listed[0]?.paths.includes("_okf_base.json")).toBe(false);
+    expect(listed[0]?.paths.includes("_okf_proposal.json")).toBe(false);
+    expect(listed[0]?.createdBy).toBe("alice");
 
     const deleted = await store.deleteProposal!(
       "finance",

@@ -246,7 +246,7 @@ export function registerOkfTools(
 
   server.tool(
     "list_drafts",
-    "List staged proposals for a bundle. Pass proposal_id to return staged content + unified diff against the live file (untrusted-wrapped).",
+    "List staged proposals for a bundle (registry: writers see all; propose-only callers see their own). Pass proposal_id to return staged content + unified diff against the live file (untrusted-wrapped).",
     {
       bundle: z.string(),
       proposal_id: z.string().optional(),

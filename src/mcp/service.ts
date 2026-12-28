@@ -669,7 +669,9 @@ export class KnowledgeService {
       throw new Error("store does not support proposals");
     }
     const live = await rt.store.headFile(rt.id, path);
-    const proposal = await rt.store.openProposal(rt.id);
+    const proposal = await rt.store.openProposal(rt.id, {
+      createdBy: principal.sub,
+    });
     const put = await proposal.putDraft(path, bodyBytes, {
       baseEtag: live?.etag ?? null,
     });
@@ -787,7 +789,9 @@ export class KnowledgeService {
     if (!rt.store.openProposal) {
       throw new Error("store does not support proposals");
     }
-    const proposal = await rt.store.openProposal(rt.id);
+    const proposal = await rt.store.openProposal(rt.id, {
+      createdBy: principal.sub,
+    });
     const put = await proposal.putDraft(
       path,
       new TextEncoder().encode(content),
@@ -989,25 +993,55 @@ export class KnowledgeService {
       proposal_id?: string;
     },
   ) {
-    const action: BundleAction =
-      this.directory.mode === "registry" ? "drafts_read" : "read";
-    const rt = await this.rt(principal, args.bundle, action);
+    // Registry: writers (editor/owner/admin) see all drafts; propose-only
+    // callers see only their own. Legacy mode is unchanged (read + unscoped).
+    let rt: AuthorizedRuntime;
+    let ownOnly = false;
+    if (this.directory.mode === "registry") {
+      try {
+        rt = await this.rt(principal, args.bundle, "write");
+      } catch (e) {
+        if (e instanceof AuthError && e.code === "insufficient_scope") {
+          rt = await this.rt(principal, args.bundle, "drafts_read");
+          ownOnly = true;
+        } else {
+          throw e;
+        }
+      }
+    } else {
+      rt = await this.rt(principal, args.bundle, "read");
+    }
     if (!rt.store.listProposals || !rt.store.openProposalById) {
       throw new Error("store does not support draft listing");
     }
 
+    const visibleToCaller = (createdBy?: string): boolean => {
+      if (!ownOnly) return true;
+      // Own-only never applies to shared anonymous/gateway principals.
+      if (!isAccountPrincipal(principal)) return false;
+      return createdBy != null && createdBy === principal.sub;
+    };
+
     if (args.proposal_id == null) {
       const proposals = await rt.store.listProposals(rt.id);
       return {
-        drafts: proposals.map((p) => ({
-          proposal_id: p.proposalId,
-          paths: p.paths,
-          updated_at: p.updatedAt,
-        })),
+        drafts: proposals
+          .filter((p) => visibleToCaller(p.createdBy))
+          .map((p) => ({
+            proposal_id: p.proposalId,
+            paths: p.paths,
+            updated_at: p.updatedAt,
+            created_by: p.createdBy ?? null,
+          })),
       };
     }
 
     const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
+    const summaries = await rt.store.listProposals(rt.id);
+    const summary = summaries.find((p) => p.proposalId === proposalId);
+    if (!summary || !visibleToCaller(summary.createdBy)) {
+      throw new Error(`draft not found: ${proposalId}`);
+    }
     const handle = await rt.store.openProposalById(rt.id, proposalId);
     if (!handle) throw new Error(`draft not found: ${proposalId}`);
     const paths = await handle.listDrafts();
@@ -1030,6 +1064,7 @@ export class KnowledgeService {
       proposal_id: proposalId,
       paths,
       files,
+      created_by: summary.createdBy ?? null,
     };
   }
 

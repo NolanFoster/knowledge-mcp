@@ -28,7 +28,7 @@ Standalone **OKF v0.3** MCP server. Index Markdown knowledge bundles, search wit
 | `submit_feedback` | Report feedback (account principals only in registry mode; D1 rate-limited) |
 | `list_feedback` | List feedback; registry readers without review see only their own items |
 | `resolve_feedback` | Mark feedback resolved |
-| `list_drafts` | List staged proposals; pass `proposal_id` for content + unified diff |
+| `list_drafts` | List staged proposals (registry: writers see all; contributors see their own); pass `proposal_id` for content + unified diff |
 | `apply_draft` | Promote a staged proposal via write-through (`promote_status` defaults to `stable`) |
 | `discard_draft` | Delete a staged proposal without touching the live bundle |
 | `create_bundle` / `update_bundle` / `delete_bundle` | Private bundle lifecycle (registry) |

@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Registry-mode `audit_bundle` feedback check requires `feedback_review` (otherwise `summary.feedback_hidden = true`)
 - Registry-mode `list_feedback` falls back to own-items for account callers with read but not `feedback_review`
+- Registry-mode `list_drafts` is own-only for propose/`drafts_read` callers; writers (editor/owner/admin) still see every staged proposal, including legacy drafts without `created_by`
+- `propose_concept` / `revise_concept` record `created_by` on staged proposals across R2, filesystem, and memory stores; `list_drafts` summaries include `created_by`
 - Legacy Worker (no `REGISTRY_DB`) and local stdio behavior unchanged
 
 ### Fixed
