@@ -181,7 +181,12 @@ Tokens stay in HttpOnly cookies, and entry text is always shown as text, never a
 
 [`bundles/using-knowledge/`](bundles/using-knowledge/) teaches agents to use this server: finding and citing answers, judging trust, writing, publishing, sharing and fixing errors. The server's startup instructions point to it when it is listed. To offer it, upload it to `bundles/using-knowledge/` in R2, create a `shared` catalog bundle with that id (`admin_create_catalog_bundle`), then `POST /admin/reindex?bundle=using-knowledge`. For stdio, add `--bundle using-knowledge=./bundles/using-knowledge`.
 
+## Shared productivity catalog
+
+[`bundles/agent-productivity/`](bundles/agent-productivity/) is a shared admin catalog of everyday productivity playbooks (clarify goals, capture and prioritize tasks, inbox triage, meetings, planning, research, writing, decisions, status, weekly review, knowledge, handoffs). To offer it, upload it to `bundles/agent-productivity/` in R2, create a `shared` catalog bundle with id `agent-productivity`, title `Agent productivity`, `required_scope` `okf:read` (`admin_create_catalog_bundle`), then `POST /admin/reindex?bundle=agent-productivity`. For stdio, add `--bundle agent-productivity=./bundles/agent-productivity`.
+
 ## Example bundle
+
 
 See [`examples/finance-bundle/`](examples/finance-bundle/) — a neutral sample using `example.com` placeholders.
 
