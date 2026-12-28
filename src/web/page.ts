@@ -1,6 +1,7 @@
 /** The /bundles page: one self-contained document, no external assets. */
 
 const STYLE = String.raw`
+@font-face { font-family:Geist; src:url(/bundles/geist-1.woff2) format("woff2"); font-weight:100 900; font-display:swap; }
 :root { color-scheme:light dark; --bg:#e3f0ef; --a:#b4e0db; --b:#c5daf6; --c:#f5e3c8; --ink:#101719; --muted:#435054; --line:rgb(255 255 255 / .75); --rule:rgb(20 60 56 / .16); --edge:#667673;
   --paper:rgb(255 255 255 / .66); --clear:rgb(255 255 255 / .42); --hover:rgb(255 255 255 / .72); --well:rgb(255 255 255 / .6); --track:rgb(20 70 65 / .1); --code:rgb(20 70 65 / .07); --drop:rgb(15 60 56 / .14); --sink:rgb(15 60 56 / .2);
   --band:rgb(8 84 78 / .84); --band-solid:#0b5a54; --band-edge:rgb(255 255 255 / .35); --go:rgb(12 104 97 / .9); --go-on:rgb(9 88 82 / .94); --go-edge:rgb(9 80 74 / .6); --glow:rgb(8 84 78 / .28); --accent:#08544e; --danger:#a51f14; --stop:rgb(184 40 28 / .92); --stop-on:rgb(168 32 22 / .96); --stop-edge:#a3221a; --mark:#ffe58a;
@@ -18,7 +19,7 @@ const STYLE = String.raw`
 * { box-sizing:border-box; min-width:0; }
 [hidden] { display:none !important; }
 html { background:var(--bg); scroll-padding-top:96px; }
-body { margin:0; min-height:100vh; color:var(--ink); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; -webkit-tap-highlight-color:transparent; }
+body { margin:0; min-height:100vh; color:var(--ink); font:16px/1.55 Geist,system-ui,-apple-system,"Segoe UI",sans-serif; -webkit-tap-highlight-color:transparent; }
 /* Glass needs something to look through: a soft wash of colour behind everything.
    A fixed layer, because iOS ignores background-attachment. */
 body::before { content:""; position:fixed; inset:0; z-index:-1; background:radial-gradient(60vmax 50vmax at 8% 0%,var(--a),transparent),radial-gradient(55vmax 50vmax at 100% 25%,var(--b),transparent),radial-gradient(50vmax 45vmax at 30% 100%,var(--c),transparent); }
@@ -142,7 +143,7 @@ th,td { text-align:start; vertical-align:top; padding:8px 16px 8px 0; border-bot
 #toast { position:fixed; z-index:2; inset-inline:0; bottom:max(20px,env(safe-area-inset-bottom)); display:flex; justify-content:center; pointer-events:none; padding-inline:20px; }
 #toast span { background:rgb(14 20 24 / .8); color:#fff; border:1px solid rgb(255 255 255 / .25); border-radius:24px; padding:12px 20px; font-weight:600; box-shadow:inset 0 1px 1px rgb(255 255 255 / .45),0 8px 24px rgb(0 0 0 / .3); -webkit-backdrop-filter:blur(18px) saturate(1.8); backdrop-filter:blur(18px) saturate(1.8); }
 #toast:empty { display:none; }
-@media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+@media (prefers-reduced-motion:reduce) { *,::before { transition:none !important; } }
 @media (forced-colors:active) { nav.tabs a[aria-current] { forced-color-adjust:none; background:Highlight; color:HighlightText; } label.check input { appearance:auto; } label.check input::before { display:none; } }
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) { :root { --band:var(--band-solid); --float:var(--bg); } }
 `;
@@ -733,6 +734,7 @@ export function bundlesPage(nonce: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <title>Knowledge bundles</title>
+<link rel="preload" href="/bundles/geist-1.woff2" as="font" type="font/woff2" crossorigin>
 <style nonce="${nonce}">${STYLE}</style>
 </head>
 <body>
