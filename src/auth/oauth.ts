@@ -139,6 +139,14 @@ export function principalFromJwt(payload: JWTPayload): Principal {
   };
 }
 
+/** OAUTH_AUDIENCE may list several, comma-separated. */
+export function splitAudiences(value: string): string[] {
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export function authConfigFromEnv(
   env: Record<string, string | undefined>,
 ): AuthConfig {
@@ -146,7 +154,9 @@ export function authConfigFromEnv(
     authToken: env.AUTH_TOKEN,
     allowWrites: env.OKF_ALLOW_WRITES === "true",
     allowFeedback: env.OKF_ALLOW_FEEDBACK === "true",
-    oauthAudience: env.OAUTH_AUDIENCE,
+    oauthAudience: env.OAUTH_AUDIENCE?.trim()
+      ? splitAudiences(env.OAUTH_AUDIENCE)
+      : undefined,
     jwksUrl: env.OAUTH_JWKS_URL,
     oauthUpgradeUrl: env.OAUTH_UPGRADE_URL,
     oauthIssuer: env.OAUTH_ISSUER,

@@ -106,7 +106,7 @@ describe("static AUTH_TOKEN principals (review item 3)", () => {
 describe("OAuth-only deployments (review item 1)", () => {
   const config = {
     jwksUrl: "https://auth.example.com/.well-known/jwks.json",
-    oauthAudience: "https://mcp.example.com/mcp",
+    oauthAudience: ["https://mcp.example.com/mcp"],
   };
 
   it("rejects a request without Authorization with 401 and WWW-Authenticate", async () => {

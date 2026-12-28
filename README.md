@@ -119,7 +119,7 @@ Lifecycle MCP tools (registry only): `create_bundle`, `update_bundle`, `delete_b
 | --- | --- | --- |
 | Static gateway | `AUTH_TOKEN` | Bearer token; **read-only** (`okf:read`) unless `OKF_ALLOW_WRITES=true` adds `okf:write`. No effect on writes/feedback in registry mode. |
 | Static feedback | `OKF_ALLOW_FEEDBACK=true` | Adds `okf:feedback` in legacy/static-token mode only |
-| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode |
+| OAuth 2.1 | `OAUTH_JWKS_URL`, `OAUTH_AUDIENCE`, `OAUTH_ISSUER` | ES256 / RS256 / EdDSA; required for registry mode. If the server has several addresses, list each `https://<host>/mcp` in `OAUTH_AUDIENCE`, comma-separated |
 
 **In legacy mode, bundles are shared.** Everyone the issuer signs in gets the scopes in their token on every bundle. If the issuer has open sign-up, set `OKF_ALLOWED_SUBJECTS` to a comma-separated list of token `sub` values; anyone else gets **403**. It also works in registry mode, where it limits who can sign in at all.
 

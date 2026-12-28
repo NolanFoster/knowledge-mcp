@@ -6,6 +6,7 @@
  * request verifies the access token just as /mcp does.
  */
 
+import { splitAudiences } from "../auth/oauth.js";
 import { AuthError, type Principal } from "../auth/authorize.js";
 
 export interface WebEnv {
@@ -167,7 +168,12 @@ export async function beginLogin(
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", base64Url(new Uint8Array(digest)));
   url.searchParams.set("code_challenge_method", "S256");
-  url.searchParams.set("resource", env.OAUTH_AUDIENCE!.trim());
+  const audiences = splitAudiences(env.OAUTH_AUDIENCE!);
+  const here = `${requestUrl.origin}/mcp`;
+  url.searchParams.set(
+    "resource",
+    audiences.includes(here) ? here : (audiences[0] ?? here),
+  );
   url.searchParams.set("scope", SCOPES);
 
   return {
