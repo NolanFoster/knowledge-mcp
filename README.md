@@ -70,6 +70,10 @@ npx wrangler queues create okf-dirty-paths
 npm run deploy
 ```
 
+### Automatic deploys
+
+Connect the repository to the Worker with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) (Worker → Settings → Builds). The hosted instance uses build command `npm run ci` and deploy command `npx wrangler deploy -c wrangler.production.jsonc`. For your own registry instance, put your database id in that file. D1 migrations and guide bundle uploads are not part of the deploy.
+
 ### Legacy mode (default)
 
 Without a `REGISTRY_DB` D1 binding, behavior is unchanged: set `OKF_BUNDLE_IDS` (comma-separated, default `finance`), upload each bundle under `bundles/<id>/…` in R2, then `POST /admin/reindex?bundle=<id>` with a token that has `okf:write`. Each bundle's index lives in its own `BundleIndexDO`; bundles listed in `OKF_DIRECT_WRITE_BUNDLES` accept `direct: true` writes.
