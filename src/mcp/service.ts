@@ -181,6 +181,15 @@ export class KnowledgeService {
     return { bundles: out };
   }
 
+  /** True for public and shared bundles, whoever asks. Not an access check. */
+  async isCatalogBundle(principal: Principal, bundle: string): Promise<boolean> {
+    if (this.directory.mode !== "registry") return false;
+    const { row } = await (
+      this.directory as RegistryDirectory
+    ).lookupBundleAndMemberBatch(principal, bundle);
+    return row != null && row.visibility !== "private";
+  }
+
   /** One bundle with its table of contents and what the caller may do in it. */
   async describeBundle(principal: Principal, args: { bundle: string }) {
     const rt = await this.rt(principal, args.bundle, "read");

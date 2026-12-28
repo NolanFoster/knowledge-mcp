@@ -172,7 +172,7 @@ When a bundle-byte or bundle-file cap trips mid-reindex, the index is marked `de
 | Variable | Purpose |
 | --- | --- |
 | `WEB_CLIENT_ID` | OAuth client id of the page; unset disables it |
-| `OKF_ADMIN_SUBJECTS` | Comma-separated token subjects that can create, edit and delete catalog bundles on this page. Not applied to MCP connections, so agents never get it. Admins cannot read other people's private bundles |
+| `OKF_ADMIN_SUBJECTS` | Comma-separated token subjects that can create, edit and delete catalog bundles on this page. Not applied to MCP connections, so agents never get it. It has no effect on other people's private bundles |
 | `OKF_SUBJECT_FROM_EMAIL` | `sha256` if the issuer's `sub` is the SHA-256 hex of the lowercase email, which allows sharing by email address |
 
 Tokens stay in HttpOnly cookies, and entry text is always shown as text, never as HTML.

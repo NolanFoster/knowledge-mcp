@@ -249,7 +249,17 @@ describe("bundles page", () => {
     expect((await as(root)("PATCH", "/docs", { title: "New", description: "" })).status).toBe(200);
 
     const secret = await newBundle(ann);
-    expect((await as(root)("GET", `/${secret}`)).status).toBe(404);
+    for (const [method, path, body] of [
+      ["GET", "", undefined],
+      ["GET", "/members", undefined],
+      ["PUT", "/members", { account: root, role: "reader" }],
+      ["PATCH", "", { title: "x", description: "" }],
+      ["DELETE", "", { confirm: secret }],
+    ] as const) {
+      const r = await as(root)(method, `/${secret}${path}`, body);
+      expect(r.status, `${method} ${path}`).toBe(404);
+    }
+    expect((await as(ann)("GET", `/${secret}/members`)).data.members).toHaveLength(1);
     expect((await as(root)("GET", "")).data.bundles.map((b: { id: string }) => b.id)).toEqual(["docs"]);
   });
 

@@ -81,7 +81,8 @@ async function body<T extends z.ZodTypeAny>(
 
 /**
  * Admin rights apply only here, where a person is clicking. The same account's
- * MCP connections do not get them, so an agent cannot use them.
+ * MCP connections do not get them, so an agent cannot use them. They also stop at
+ * the catalog: okf:admin alone could share a private bundle with its holder.
  */
 function withAdmin(principal: Principal, env: WebEnv): Principal {
   if (
@@ -138,10 +139,17 @@ function errorResponse(err: unknown): Response {
 async function api(
   request: Request,
   path: string[],
-  principal: Principal,
+  account: Principal,
   env: WebEnv,
   service: KnowledgeService,
 ): Promise<Response> {
+  const elevated = withAdmin(account, env);
+  const principal =
+    elevated !== account &&
+    path[0] !== undefined &&
+    !(await service.isCatalogBundle(account, path[0]))
+      ? account
+      : elevated;
   const query = new URL(request.url).searchParams;
   const admin = principal.scopes.has("okf:admin");
   const [bundle, section, item] = path;
@@ -368,7 +376,7 @@ async function route(
       response = await api(
         request,
         segments.map(decodeURIComponent),
-        withAdmin(session.principal, env),
+        session.principal,
         env,
         deps.service(),
       );
