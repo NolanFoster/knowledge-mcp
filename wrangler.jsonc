@@ -9,6 +9,29 @@
   "observability": {
     "enabled": true
   },
+  // Branch previews (`wrangler preview`, run by Workers Builds) prove that a branch
+  // deploys and starts. Their URLs are public, so they get their own empty storage,
+  // no bucket, queue or database, and an issuer that cannot exist: /mcp refuses
+  // every request.
+  "previews": {
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "BUNDLE_INDEX",
+          "class_name": "BundleIndexDO"
+        },
+        {
+          "name": "MCP_OBJECT",
+          "class_name": "KnowledgeMcp"
+        }
+      ]
+    },
+    "vars": {
+      "OAUTH_ISSUER": "https://preview.invalid",
+      "OAUTH_JWKS_URL": "https://preview.invalid/jwks",
+      "OAUTH_AUDIENCE": "https://preview.invalid/mcp"
+    }
+  },
   "durable_objects": {
     "bindings": [
       {
