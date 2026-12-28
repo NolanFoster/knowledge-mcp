@@ -318,8 +318,8 @@ describe("feedback rate limit", () => {
 });
 
 describe("session revocation semantics", () => {
-  it("revoked member loses access on next resolve", async () => {
-    const { life, directory, db, store } = setup();
+  it("revoked member loses access on next resolve (same directory instance)", async () => {
+    const { life, directory } = setup();
     const { id } = await life.createBundle(principal(["mcp:okf"], "alice"), {});
     await life.shareBundle(principal(["mcp:okf"], "alice"), {
       bundle: id,
@@ -331,15 +331,9 @@ describe("session revocation semantics", () => {
       bundle: id,
       sub: "bob",
     });
-    // Fresh directory instance = empty per-request memo (next MCP call).
-    const next = new RegistryDirectory({
-      db,
-      store,
-      indexFactory: () => stubIndex(),
-      config: DEFAULT_REGISTRY_CONFIG,
-    });
+    // Same RegistryDirectory as the prior resolve — must re-read D1 every call.
     await expect(
-      next.resolve(principal(["mcp:okf"], "bob"), id, "read"),
+      directory.resolve(principal(["mcp:okf"], "bob"), id, "read"),
     ).rejects.toThrow(/unknown bundle/);
   });
 });

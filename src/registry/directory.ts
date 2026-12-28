@@ -185,8 +185,6 @@ export class RegistryDirectory implements BundleDirectory {
   private readonly indexFactory: IndexFactory;
   private readonly config: RegistryEnvConfig;
   private readonly onIndexCreate?: (bundleId: string) => void;
-  /** Per-request memoization (cleared by creating a new directory per request/session). */
-  private readonly memo = new Map<string, AuthorizedRuntime>();
 
   constructor(opts: RegistryDirectoryOptions) {
     this.db = opts.db;
@@ -259,15 +257,19 @@ export class RegistryDirectory implements BundleDirectory {
     return { row, memberRole };
   }
 
+  /**
+   * Authorize + resolve a bundle for one tool call.
+   *
+   * Intentionally not memoized across calls: KnowledgeMcp.init() constructs one
+   * RegistryDirectory per MCP session, so caching would keep revoked members and
+   * suspended/deleted bundles accessible until the session ended. Every resolve()
+   * re-reads bundle status and membership/ownership from D1.
+   */
   async resolve(
     principal: Principal,
     bundleArg: string,
     action: BundleAction,
   ): Promise<AuthorizedRuntime> {
-    const memoKey = `${principal.sub}|${bundleArg}|${action}`;
-    const hit = this.memo.get(memoKey);
-    if (hit) return hit;
-
     let row: BundleRow | null;
     let memberRole: MemberRole | null;
     try {
@@ -296,7 +298,7 @@ export class RegistryDirectory implements BundleDirectory {
     const id = row!.id;
     this.onIndexCreate?.(id);
     const index = this.indexFactory(id, row!.generation);
-    const runtime: AuthorizedRuntime = {
+    return {
       id,
       requested: bundleArg,
       store: this.store,
@@ -306,8 +308,6 @@ export class RegistryDirectory implements BundleDirectory {
       row,
       memberRole: effectiveMemberRole(row!, principal, memberRole),
     };
-    this.memo.set(memoKey, runtime);
-    return runtime;
   }
 
   async listBundles(
