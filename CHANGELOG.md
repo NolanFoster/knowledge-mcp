@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `agent-productivity` shared catalog bundle: everyday productivity playbooks for agents
 - Neutral, flat look and the Geist font for the `/bundles` page, with checked contrast in light and dark
 - `OAUTH_AUDIENCE` accepts a comma-separated list, for servers reached at several addresses
 - `/bundles` web page to browse bundles and entries, publish drafts, close feedback and manage access; `OKF_ADMIN_SUBJECTS` can manage catalog bundles there
 - `using-knowledge` guide bundle that teaches agents how to use the server, and startup instructions that point to it
+
 - Multi-tenant registry mode via optional D1 `REGISTRY_DB`: private/shared/public bundles, membership roles, paginated `list_bundles`, lazy `BundleIndexDO` creation, generation-checked queue consumer, cron purge, and MCP lifecycle tools (`create_bundle`, `update_bundle`, `delete_bundle`, `share_bundle`, `revoke_bundle_access`, `list_bundle_members`, `admin_create_catalog_bundle`)
 - `POST /admin/registry/import` to seed `OKF_BUNDLE_IDS` into the registry with `legacy_write=1`
 - D1 `feedback_rate` fixed-window rate limiting for `submit_feedback` in registry mode

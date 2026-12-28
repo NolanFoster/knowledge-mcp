@@ -55,8 +55,13 @@ describe("resolveBundleRef", () => {
 
   it("treats schemes and escapes as external", () => {
     expect(resolveBundleRef("https://example.com/a", "x.md").kind).toBe("external");
+    expect(resolveBundleRef("okf://using-knowledge/write-an-entry.md", "x.md")).toEqual({
+      kind: "external",
+      href: "okf://using-knowledge/write-an-entry.md",
+    });
     expect(resolveBundleRef("../../../outside.md", "a/b/c.md").kind).toBe(
       "external",
     );
   });
 });
+
