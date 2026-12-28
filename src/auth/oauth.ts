@@ -154,7 +154,8 @@ export function authConfigFromEnv(
     authToken: env.AUTH_TOKEN,
     allowWrites: env.OKF_ALLOW_WRITES === "true",
     allowFeedback: env.OKF_ALLOW_FEEDBACK === "true",
-    oauthAudience: env.OAUTH_AUDIENCE?.trim()
+    // Set but blank must accept nothing, not skip the check.
+    oauthAudience: env.OAUTH_AUDIENCE
       ? splitAudiences(env.OAUTH_AUDIENCE)
       : undefined,
     jwksUrl: env.OAUTH_JWKS_URL,

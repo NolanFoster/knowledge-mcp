@@ -56,6 +56,8 @@ describe("several addresses", () => {
     expect(await accepted(`${A}, ${B}`, "https://c.example.com/mcp")).toBe(false);
     expect(await accepted(`${A}, ${B}`)).toBe(false);
     expect(await accepted(",", A)).toBe(false);
+    expect(await accepted("  ", A)).toBe(false);
+    expect(await accepted("  ")).toBe(false);
   });
 
   it("signs in to the web page for the address in use", async () => {
