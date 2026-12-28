@@ -730,7 +730,7 @@ export function bundlesPage(nonce: string): string {
 <body>
 <header class="band">
 <div class="wrap top">
-<a class="home" href="#/">Knowledge</a>
+<a class="home" href="#/">Knowledge MCP</a>
 <button type="button" id="signout" hidden>Sign out</button>
 </div>
 </header>
