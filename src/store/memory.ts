@@ -5,7 +5,9 @@ import { guardBundlePath } from "../okf/paths.js";
 import {
   PreconditionFailedError,
   guardOpaqueId,
+  normalizePutDraftOpts,
   type BundleStore,
+  type DraftBaseMeta,
   type FileContent,
   type FileHead,
   type ProposalHandle,
@@ -27,6 +29,8 @@ interface MemFile {
 export class MemoryBundleStore implements BundleStore {
   private readonly data = new Map<string, Map<string, MemFile>>();
   private readonly drafts = new Map<string, Map<string, MemFile>>();
+  /** Per-proposal base revisions keyed like drafts (`bundleId/proposalId`). */
+  private readonly draftBases = new Map<string, Map<string, DraftBaseMeta>>();
   private readonly feedback = new Map<string, Map<string, FeedbackRecord>>();
   private readonly cursors = new Map<string, string>();
   private readonly changes = new Map<
@@ -205,11 +209,14 @@ export class MemoryBundleStore implements BundleStore {
     if (path != null) {
       const rel = guardBundlePath(path);
       const existed = map.delete(rel);
+      this.draftBases.get(key)?.delete(rel);
+      if (this.draftBases.get(key)?.size === 0) this.draftBases.delete(key);
       if (map.size === 0) this.drafts.delete(key);
       return { deleted: existed ? [rel] : [] };
     }
     const deleted = [...map.keys()].sort();
     this.drafts.delete(key);
+    this.draftBases.delete(key);
     return { deleted };
   }
 
@@ -258,14 +265,20 @@ export class MemoryBundleStore implements BundleStore {
   ): ProposalHandle {
     const key = `${bundleId}/${proposalId}`;
     if (!this.drafts.has(key)) this.drafts.set(key, new Map());
+    if (!this.draftBases.has(key)) this.draftBases.set(key, new Map());
     const map = this.drafts.get(key)!;
+    const bases = this.draftBases.get(key)!;
     return {
       proposalId,
       draftPrefix: `_drafts/${bundleId}/${proposalId}/`,
-      putDraft: async (rawPath, body) => {
+      putDraft: async (rawPath, body, opts) => {
         const rel = guardBundlePath(rawPath);
+        const normalized = normalizePutDraftOpts(opts);
         const etag = etagOf(body);
         map.set(rel, { body, etag, updatedAt: new Date().toISOString() });
+        if (normalized.baseEtag !== undefined) {
+          bases.set(rel, { baseEtag: normalized.baseEtag });
+        }
         return { path: rel, etag, created: true };
       },
       getDraft: async (rawPath) => {
@@ -282,6 +295,10 @@ export class MemoryBundleStore implements BundleStore {
         };
       },
       listDrafts: async () => [...map.keys()].sort(),
+      getDraftBase: async (rawPath) => {
+        const rel = guardBundlePath(rawPath);
+        return bases.get(rel) ?? null;
+      },
     };
   }
 

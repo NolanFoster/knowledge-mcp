@@ -6,8 +6,13 @@
 import { guardBundlePath } from "../okf/paths.js";
 import {
   PreconditionFailedError,
+  DRAFT_BASE_META_FILENAME,
   guardOpaqueId,
+  isDraftContentPath,
+  normalizePutDraftOpts,
   type BundleStore,
+  type DraftBaseManifest,
+  type DraftBaseMeta,
   type FileContent,
   type FileHead,
   type ProposalHandle,
@@ -216,7 +221,7 @@ export class R2BundleStore implements BundleStore {
         if (slash < 0) continue;
         const proposalId = rest.slice(0, slash);
         const rel = rest.slice(slash + 1);
-        if (!rel) continue;
+        if (!rel || !isDraftContentPath(rel)) continue;
         try {
           guardOpaqueId(proposalId, "proposal_id");
         } catch {
@@ -264,6 +269,7 @@ export class R2BundleStore implements BundleStore {
     if (rawPath != null) {
       const rel = guardBundlePath(rawPath);
       await this.bucket.delete(draftPrefix + rel);
+      await removeR2DraftBaseEntry(this.bucket, draftPrefix, rel);
       return { deleted: [rel] };
     }
     const deleted: string[] = [];
@@ -271,7 +277,8 @@ export class R2BundleStore implements BundleStore {
     do {
       const page = await this.bucket.list({ prefix: draftPrefix, cursor });
       for (const obj of page.objects) {
-        deleted.push(obj.key.slice(draftPrefix.length));
+        const rel = obj.key.slice(draftPrefix.length);
+        if (isDraftContentPath(rel)) deleted.push(rel);
         await this.bucket.delete(obj.key);
       }
       cursor = page.truncated ? page.cursor : undefined;
@@ -341,14 +348,21 @@ export class R2BundleStore implements BundleStore {
     return {
       proposalId,
       draftPrefix,
-      putDraft: async (rawPath, body, contentType) => {
+      putDraft: async (rawPath, body, opts) => {
         const rel = guardBundlePath(rawPath);
+        const normalized = normalizePutDraftOpts(opts);
         const key = draftPrefix + rel;
         const result = await bucket.put(key, body, {
           httpMetadata: {
-            contentType: contentType ?? "text/markdown; charset=utf-8",
+            contentType:
+              normalized.contentType ?? "text/markdown; charset=utf-8",
           },
         });
+        if (normalized.baseEtag !== undefined) {
+          await upsertR2DraftBaseEntry(bucket, draftPrefix, rel, {
+            baseEtag: normalized.baseEtag,
+          });
+        }
         return {
           path: rel,
           etag: result.httpEtag || `"${result.etag}"`,
@@ -375,11 +389,17 @@ export class R2BundleStore implements BundleStore {
         do {
           const page = await bucket.list({ prefix: draftPrefix, cursor });
           for (const obj of page.objects) {
-            out.push(obj.key.slice(draftPrefix.length));
+            const rel = obj.key.slice(draftPrefix.length);
+            if (isDraftContentPath(rel)) out.push(rel);
           }
           cursor = page.truncated ? page.cursor : undefined;
         } while (cursor);
         return out;
+      },
+      getDraftBase: async (rawPath) => {
+        const rel = guardBundlePath(rawPath);
+        const manifest = await readR2DraftBaseManifest(bucket, draftPrefix);
+        return manifest[rel] ?? null;
       },
     };
   }
@@ -423,6 +443,63 @@ function paginateFeedback(
   const next =
     offset + limit < filtered.length ? String(offset + limit) : null;
   return { items: page, next_cursor: next, total: filtered.length };
+}
+
+async function readR2DraftBaseManifest(
+  bucket: R2Bucket,
+  draftPrefix: string,
+): Promise<DraftBaseManifest> {
+  const obj = await bucket.get(draftPrefix + DRAFT_BASE_META_FILENAME);
+  if (!obj) return {};
+  try {
+    const parsed = JSON.parse(
+      new TextDecoder().decode(await obj.arrayBuffer()),
+    ) as DraftBaseManifest;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeR2DraftBaseManifest(
+  bucket: R2Bucket,
+  draftPrefix: string,
+  manifest: DraftBaseManifest,
+): Promise<void> {
+  const key = draftPrefix + DRAFT_BASE_META_FILENAME;
+  if (Object.keys(manifest).length === 0) {
+    await bucket.delete(key);
+    return;
+  }
+  await bucket.put(
+    key,
+    new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+    {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+    },
+  );
+}
+
+async function upsertR2DraftBaseEntry(
+  bucket: R2Bucket,
+  draftPrefix: string,
+  rel: string,
+  meta: DraftBaseMeta,
+): Promise<void> {
+  const manifest = await readR2DraftBaseManifest(bucket, draftPrefix);
+  manifest[rel] = meta;
+  await writeR2DraftBaseManifest(bucket, draftPrefix, manifest);
+}
+
+async function removeR2DraftBaseEntry(
+  bucket: R2Bucket,
+  draftPrefix: string,
+  rel: string,
+): Promise<void> {
+  const manifest = await readR2DraftBaseManifest(bucket, draftPrefix);
+  if (!(rel in manifest)) return;
+  delete manifest[rel];
+  await writeR2DraftBaseManifest(bucket, draftPrefix, manifest);
 }
 
 /** R2 `onlyIf.etagMatches` takes the bare etag, not the quoted HTTP form. */

@@ -39,7 +39,7 @@ class FakeR2Bucket {
 
   async put(
     key: string,
-    value: Uint8Array,
+    value: Uint8Array | string,
     options?: { onlyIf?: { etagMatches?: string } },
   ) {
     this.putCalls.push({ key, onlyIf: options?.onlyIf });
@@ -47,8 +47,10 @@ class FakeR2Bucket {
     const current = this.objects.get(key);
     const expected = options?.onlyIf?.etagMatches;
     if (expected != null && current?.etag !== expected) return null;
-    const etag = createHash("md5").update(value).digest("hex");
-    const o = { body: value, etag };
+    const body =
+      typeof value === "string" ? new TextEncoder().encode(value) : value;
+    const etag = createHash("md5").update(body).digest("hex");
+    const o = { body, etag };
     this.objects.set(key, o);
     return this.obj(key, o);
   }
@@ -154,16 +156,23 @@ describe("R2 feedback and draft prefixes", () => {
     ).toBe("fb_abc");
 
     const proposal = await store.openProposal!("finance");
-    await proposal.putDraft("notes/a.md", enc("---\ntype: Note\n---\n"));
+    await proposal.putDraft("notes/a.md", enc("---\ntype: Note\n---\n"), {
+      baseEtag: '"live-etag"',
+    });
     expect(
       [...bucket.objects.keys()].some((k) =>
         k.startsWith(`_drafts/finance/${proposal.proposalId}/`),
       ),
     ).toBe(true);
+    expect(await proposal.getDraftBase("notes/a.md")).toEqual({
+      baseEtag: '"live-etag"',
+    });
+    expect((await proposal.listDrafts()).includes("_okf_base.json")).toBe(false);
 
     const listed = await store.listProposals!("finance");
     expect(listed[0]?.proposalId).toBe(proposal.proposalId);
     expect(listed[0]?.paths).toContain("notes/a.md");
+    expect(listed[0]?.paths.includes("_okf_base.json")).toBe(false);
 
     const deleted = await store.deleteProposal!(
       "finance",

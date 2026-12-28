@@ -44,6 +44,8 @@ export interface KnowledgeServiceOptions {
   nowMs?: number;
   /** Actor string for generated.by */
   actor?: string;
+  /** Page size when collecting open feedback for audit_bundle (default 500). */
+  feedbackAuditPageSize?: number;
 }
 
 export class KnowledgeService {
@@ -51,12 +53,14 @@ export class KnowledgeService {
   private readonly caps: OkfCaps;
   private nowMs: number;
   private readonly actor: string;
+  private readonly feedbackAuditPageSize: number;
 
   constructor(opts: KnowledgeServiceOptions) {
     this.bundles = opts.bundles;
     this.caps = opts.caps ?? DEFAULT_CAPS;
     this.nowMs = opts.nowMs ?? Date.now();
     this.actor = opts.actor ?? "knowledge-mcp/0.3.0";
+    this.feedbackAuditPageSize = opts.feedbackAuditPageSize ?? 500;
   }
 
   private rt(bundleId: string): BundleRuntime {
@@ -447,21 +451,26 @@ export class KnowledgeService {
     }
 
     if (checks.has("feedback") && rt.store.listFeedback) {
-      const open = await rt.store.listFeedback(args.bundle, {
-        status: "open",
-        limit: 500,
-      });
-      for (const item of open.items) {
-        findings.push({
-          check: "feedback",
-          severity: "info",
-          feedback_id: item.id,
-          kind: item.kind,
-          path: item.path ?? null,
-          concept_id: item.concept_id ?? null,
-          summary: wrapUntrusted(item.summary),
+      let cursor: string | undefined;
+      do {
+        const page = await rt.store.listFeedback(args.bundle, {
+          status: "open",
+          limit: this.feedbackAuditPageSize,
+          cursor,
         });
-      }
+        for (const item of page.items) {
+          findings.push({
+            check: "feedback",
+            severity: "info",
+            feedback_id: item.id,
+            kind: item.kind,
+            path: item.path ?? null,
+            concept_id: item.concept_id ?? null,
+            summary: wrapUntrusted(item.summary),
+          });
+        }
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
     }
 
     // Pagination
@@ -550,14 +559,18 @@ export class KnowledgeService {
     if (!rt.store.openProposal) {
       throw new Error("store does not support proposals");
     }
+    const live = await rt.store.headFile(args.bundle, path);
     const proposal = await rt.store.openProposal(args.bundle);
-    const put = await proposal.putDraft(path, bodyBytes);
+    const put = await proposal.putDraft(path, bodyBytes, {
+      baseEtag: live?.etag ?? null,
+    });
     return {
       staged: true,
       proposal_id: proposal.proposalId,
       draft_prefix: proposal.draftPrefix,
       path,
       etag: put.etag,
+      base_etag: live?.etag ?? null,
       status: "draft",
       note: "Draft staged outside bundle root; not live until applied.",
     };
@@ -655,13 +668,18 @@ export class KnowledgeService {
       throw new Error("store does not support proposals");
     }
     const proposal = await rt.store.openProposal(args.bundle);
-    const put = await proposal.putDraft(path, new TextEncoder().encode(content));
+    const put = await proposal.putDraft(
+      path,
+      new TextEncoder().encode(content),
+      { baseEtag: file.etag },
+    );
     return {
       staged: true,
       proposal_id: proposal.proposalId,
       draft_prefix: proposal.draftPrefix,
       path,
       etag: put.etag,
+      base_etag: file.etag,
       diff,
       status: "draft",
     };
@@ -951,22 +969,11 @@ export class KnowledgeService {
       }
 
       const live = await rt.store.getFile(args.bundle, path);
-      let ifMatch: string | null;
-      if (args.ifMatch != null) {
-        if (live && live.etag !== args.ifMatch) {
-          throw new PreconditionFailedError(
-            `ifMatch mismatch for ${path}: expected ${args.ifMatch}, got ${live.etag}`,
-          );
-        }
-        if (!live) {
-          throw new PreconditionFailedError(
-            `ifMatch provided but live file missing: ${path}`,
-          );
-        }
-        ifMatch = args.ifMatch;
-      } else {
-        ifMatch = live?.etag ?? null;
-      }
+      const baseMeta = await handle.getDraftBase(path);
+      const ifMatch = resolveApplyIfMatch(path, live?.etag ?? null, {
+        explicitIfMatch: args.ifMatch,
+        baseMeta,
+      });
 
       const result = await rt.index.writeThrough({
         path,
@@ -1052,6 +1059,60 @@ function assertUtf8Bound(label: string, value: string, maxBytes: number): void {
   if (bytes > maxBytes) {
     throw new Error(`${label} exceeds ${maxBytes} bytes (got ${bytes})`);
   }
+}
+
+/**
+ * Resolve the live-file precondition for apply_draft.
+ * Prefers an explicit ifMatch; otherwise uses the base ETag recorded at staging
+ * time so intervening live edits cannot be silently overwritten.
+ */
+export function resolveApplyIfMatch(
+  path: string,
+  liveEtag: string | null,
+  opts: {
+    explicitIfMatch?: string;
+    baseMeta: { baseEtag: string | null } | null;
+  },
+): string | null {
+  if (opts.explicitIfMatch != null) {
+    if (liveEtag == null) {
+      throw new PreconditionFailedError(
+        `ifMatch provided but live file missing: ${path}`,
+      );
+    }
+    if (liveEtag !== opts.explicitIfMatch) {
+      throw new PreconditionFailedError(
+        `ifMatch mismatch for ${path}: expected ${opts.explicitIfMatch}, got ${liveEtag}`,
+      );
+    }
+    return opts.explicitIfMatch;
+  }
+
+  if (opts.baseMeta) {
+    const expected = opts.baseMeta.baseEtag;
+    if (expected == null) {
+      if (liveEtag != null) {
+        throw new PreconditionFailedError(
+          `live file appeared after draft was staged: ${path}`,
+        );
+      }
+      return null;
+    }
+    if (liveEtag == null || liveEtag !== expected) {
+      throw new PreconditionFailedError(
+        `base revision mismatch for ${path}: expected ${expected}, got ${liveEtag ?? "missing"}`,
+      );
+    }
+    return expected;
+  }
+
+  // Legacy drafts with no recorded base: refuse silent overwrite of live files.
+  if (liveEtag != null) {
+    throw new PreconditionFailedError(
+      `explicit ifMatch required to apply draft over existing file without recorded base revision: ${path}`,
+    );
+  }
+  return null;
 }
 
 export function parseOkfUri(uri: string): { bundle: string; path: string } {

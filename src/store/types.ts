@@ -35,12 +35,54 @@ export interface WatchHandle {
   changes: ChangeEvent[];
 }
 
+/** Options when staging a draft file outside the live bundle root. */
+export interface PutDraftOptions {
+  contentType?: string;
+  /**
+   * Live-file ETag this draft was based on.
+   * - `string`: replace that revision on apply
+   * - `null`: staged as a creation (no live file expected)
+   * - omitted: no base recorded (apply requires explicit ifMatch if live exists)
+   */
+  baseEtag?: string | null;
+}
+
+/** Recorded base revision for a staged draft path. */
+export interface DraftBaseMeta {
+  /** Live ETag at staging time, or null if the path did not exist. */
+  baseEtag: string | null;
+}
+
 export interface ProposalHandle {
   proposalId: string;
   draftPrefix: string;
-  putDraft(path: string, body: Uint8Array, contentType?: string): Promise<PutResult>;
+  putDraft(
+    path: string,
+    body: Uint8Array,
+    opts?: PutDraftOptions | string,
+  ): Promise<PutResult>;
   getDraft(path: string): Promise<FileContent | null>;
   listDrafts(): Promise<string[]>;
+  /** Base revision recorded when the draft was staged, if any. */
+  getDraftBase(path: string): Promise<DraftBaseMeta | null>;
+}
+
+/** Filename for per-proposal draft base-revision metadata (excluded from draft paths). */
+export const DRAFT_BASE_META_FILENAME = "_okf_base.json";
+
+export type DraftBaseManifest = Record<string, DraftBaseMeta>;
+
+/** Normalize putDraft's third argument (opts object or legacy contentType string). */
+export function normalizePutDraftOpts(
+  opts?: PutDraftOptions | string,
+): PutDraftOptions {
+  if (opts == null) return {};
+  if (typeof opts === "string") return { contentType: opts };
+  return opts;
+}
+
+export function isDraftContentPath(rel: string): boolean {
+  return rel !== DRAFT_BASE_META_FILENAME && !rel.endsWith(`/${DRAFT_BASE_META_FILENAME}`);
 }
 
 /** Staged draft proposal summary (outside the live bundle root). */

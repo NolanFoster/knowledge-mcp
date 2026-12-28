@@ -18,8 +18,13 @@ import path from "node:path";
 import { guardBundlePath, PathGuardError } from "../okf/paths.js";
 import {
   PreconditionFailedError,
+  DRAFT_BASE_META_FILENAME,
   guardOpaqueId,
+  isDraftContentPath,
+  normalizePutDraftOpts,
   type BundleStore,
+  type DraftBaseManifest,
+  type DraftBaseMeta,
   type FileContent,
   type FileHead,
   type ProposalHandle,
@@ -194,8 +199,9 @@ export class FsBundleStore implements BundleStore {
         continue;
       }
       const draftPrefix = path.join(base, proposalId);
-      const paths: string[] = [];
-      await walk(draftPrefix, draftPrefix, paths, "");
+      const rawPaths: string[] = [];
+      await walk(draftPrefix, draftPrefix, rawPaths, "");
+      const paths = rawPaths.filter(isDraftContentPath);
       let updatedAt = new Date(0).toISOString();
       for (const rel of paths) {
         try {
@@ -241,13 +247,15 @@ export class FsBundleStore implements BundleStore {
       const abs = await resolveUnderRoot(rootReal, rel);
       try {
         await rm(abs, { force: true });
+        await removeDraftBaseEntry(rootReal, rel);
         return { deleted: [rel] };
       } catch {
         return { deleted: [] };
       }
     }
-    const paths: string[] = [];
-    await walk(draftPrefix, draftPrefix, paths, "");
+    const rawPaths: string[] = [];
+    await walk(draftPrefix, draftPrefix, rawPaths, "");
+    const paths = rawPaths.filter(isDraftContentPath);
     await rm(draftPrefix, { recursive: true, force: true });
     return { deleted: paths.sort() };
   }
@@ -323,15 +331,21 @@ export class FsBundleStore implements BundleStore {
     return {
       proposalId,
       draftPrefix: `.okf-drafts/${bundleId}/${proposalId}`,
-      putDraft: async (rawPath, body) => {
+      putDraft: async (rawPath, body, opts) => {
         if (create) await mkdir(draftPrefix, { recursive: true });
         const rel = guardBundlePath(rawPath);
+        const normalized = normalizePutDraftOpts(opts);
         const rootReal = await ensureRootReal(draftPrefix);
         const abs = await resolveUnderRoot(rootReal, rel, { mkdir: true });
         await mkdir(path.dirname(abs), { recursive: true });
         // Re-check after mkdir: ancestors must still resolve under draftPrefix.
         await resolveUnderRoot(rootReal, rel);
         await writeFile(abs, body);
+        if (normalized.baseEtag !== undefined) {
+          await upsertDraftBaseEntry(rootReal, rel, {
+            baseEtag: normalized.baseEtag,
+          });
+        }
         return { path: rel, etag: etagOf(body), created: true };
       },
       getDraft: async (rawPath) => {
@@ -361,7 +375,18 @@ export class FsBundleStore implements BundleStore {
       listDrafts: async () => {
         const out: string[] = [];
         await walk(draftPrefix, draftPrefix, out, "");
-        return out;
+        return out.filter(isDraftContentPath);
+      },
+      getDraftBase: async (rawPath) => {
+        const rel = guardBundlePath(rawPath);
+        let rootReal: string;
+        try {
+          rootReal = await ensureRootReal(draftPrefix);
+        } catch {
+          return null;
+        }
+        const manifest = await readDraftBaseManifest(rootReal);
+        return manifest[rel] ?? null;
       },
     };
   }
@@ -450,6 +475,51 @@ async function resolveUnderRoot(
 async function ensureRootReal(dir: string): Promise<string> {
   await mkdir(dir, { recursive: true });
   return realpath(dir);
+}
+
+async function readDraftBaseManifest(
+  rootReal: string,
+): Promise<DraftBaseManifest> {
+  const abs = path.join(rootReal, DRAFT_BASE_META_FILENAME);
+  try {
+    const text = await readFile(abs, "utf8");
+    const parsed = JSON.parse(text) as DraftBaseManifest;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeDraftBaseManifest(
+  rootReal: string,
+  manifest: DraftBaseManifest,
+): Promise<void> {
+  const abs = path.join(rootReal, DRAFT_BASE_META_FILENAME);
+  if (Object.keys(manifest).length === 0) {
+    await rm(abs, { force: true });
+    return;
+  }
+  await writeFile(abs, JSON.stringify(manifest, null, 2));
+}
+
+async function upsertDraftBaseEntry(
+  rootReal: string,
+  rel: string,
+  meta: DraftBaseMeta,
+): Promise<void> {
+  const manifest = await readDraftBaseManifest(rootReal);
+  manifest[rel] = meta;
+  await writeDraftBaseManifest(rootReal, manifest);
+}
+
+async function removeDraftBaseEntry(
+  rootReal: string,
+  rel: string,
+): Promise<void> {
+  const manifest = await readDraftBaseManifest(rootReal);
+  if (!(rel in manifest)) return;
+  delete manifest[rel];
+  await writeDraftBaseManifest(rootReal, manifest);
 }
 
 function paginateFeedback(

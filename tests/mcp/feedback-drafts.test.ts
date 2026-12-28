@@ -226,6 +226,50 @@ describe("feedback reporting", () => {
     expect(filtered.total).toBe(1);
     expect(filtered.items[0]?.summary).toContain("a");
   });
+
+  it("audit_bundle follows feedback next_cursor across pages", async () => {
+    const store = new MemoryBundleStore(["finance"]);
+    store.seed("finance", {
+      "index.md": `---\nokf_version: "0.3"\ntitle: Finance\n---\n`,
+      "log.md": "# Directory Update Log\n",
+    });
+    const paged = await createLocalKnowledgeService({
+      store,
+      bundleIds: ["finance"],
+      nowMs: Date.parse("2026-06-20T12:00:00Z"),
+      feedbackAuditPageSize: 2,
+    });
+    for (let i = 0; i < 5; i++) {
+      await paged.submitFeedback(admin, {
+        bundle: "finance",
+        kind: "other",
+        summary: `feedback-${i}`,
+      });
+    }
+    // Store itself paginates: three pages at limit 2 for 5 items.
+    const first = await store.listFeedback!("finance", {
+      status: "open",
+      limit: 2,
+    });
+    expect(first.items).toHaveLength(2);
+    expect(first.next_cursor).toBe("2");
+
+    const audit = await paged.auditBundle(reader, {
+      bundle: "finance",
+      checks: ["feedback"],
+      limit: 100,
+    });
+    const feedbackFindings = audit.findings.filter((f) => f.check === "feedback");
+    expect(feedbackFindings).toHaveLength(5);
+    expect(audit.total_findings).toBe(5);
+    expect(
+      feedbackFindings.map((f) => String(f.feedback_id)).sort(),
+    ).toEqual(
+      (await store.listFeedback!("finance", { status: "all", limit: 100 })).items
+        .map((i) => i.id)
+        .sort(),
+    );
+  });
 });
 
 describe("draft lifecycle", () => {
@@ -317,6 +361,51 @@ describe("draft lifecycle", () => {
         proposal_id: proposalId,
       }),
     ).rejects.toThrow(/draft not found/);
+  });
+
+  it("detects intervening live edits via staged base ETag and preserves the draft", async () => {
+    const before = await store.getFile("finance", "notes/live.md");
+    const revised = await service.reviseConcept(admin, {
+      bundle: "finance",
+      id: "notes/live",
+      frontmatter_patch: { title: "From draft" },
+      sources: [{ resource: "https://example.com/live" }],
+    });
+    expect("base_etag" in revised && revised.base_etag).toBe(before?.etag);
+    const proposalId = (revised as { proposal_id: string }).proposal_id;
+
+    // Intervening live edit changes the ETag after the draft was staged.
+    await store.putFile(
+      "finance",
+      "notes/live.md",
+      new TextEncoder().encode(`---
+type: Note
+title: Intervening edit
+description: Live concept
+sources:
+  - resource: https://example.com/live
+status: current
+---
+
+Changed while draft was staged
+`),
+    );
+
+    await expect(
+      service.applyDraft(admin, {
+        bundle: "finance",
+        proposal_id: proposalId,
+      }),
+    ).rejects.toBeInstanceOf(PreconditionFailedError);
+
+    const still = await service.listDrafts(reader, {
+      bundle: "finance",
+      proposal_id: proposalId,
+    });
+    expect(still.paths).toContain("notes/live.md");
+    expect((await store.getFile("finance", "notes/live.md"))?.text).toContain(
+      "Intervening edit",
+    );
   });
 
   it("discards a draft without touching the live bundle", async () => {
