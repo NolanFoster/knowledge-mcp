@@ -75,3 +75,86 @@ describe("FsBundleStore symlink escape", () => {
     expect((await store.getFile("finance", "ok.md"))?.text).toContain("type: Note");
   });
 });
+
+describe("FsBundleStore drafts and feedback path guards", () => {
+  let root: string;
+  let bundle: string;
+  let outside: string;
+  let draftsRoot: string;
+  let feedbackRoot: string;
+  let store: FsBundleStore;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "okf-fs2-"));
+    outside = await mkdtemp(path.join(os.tmpdir(), "okf-out2-"));
+    bundle = path.join(root, "finance");
+    draftsRoot = path.join(root, ".okf-drafts");
+    feedbackRoot = path.join(root, ".okf-feedback");
+    await mkdir(bundle, { recursive: true });
+    await writeFile(path.join(bundle, "ok.md"), "---\ntype: Note\n---\n");
+    await writeFile(path.join(outside, "secret.md"), "secret");
+    store = new FsBundleStore({
+      bundles: { finance: bundle },
+      draftsRoot,
+      feedbackRoot,
+    });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  it("rejects draft writes through a symlinked ancestor that escapes", async () => {
+    const proposal = await store.openProposal!("finance");
+    const proposalDir = path.join(draftsRoot, "finance", proposal.proposalId);
+    await mkdir(proposalDir, { recursive: true });
+    await symlink(outside, path.join(proposalDir, "link"));
+    await expect(
+      proposal.putDraft("link/evil.md", new TextEncoder().encode("x")),
+    ).rejects.toBeInstanceOf(PathGuardError);
+    expect(existsSync(path.join(outside, "evil.md"))).toBe(false);
+  });
+
+  it("stores feedback outside the live bundle and rejects opaque-id traversal", async () => {
+    await store.putFeedback!("finance", {
+      id: "fb_1",
+      bundle: "finance",
+      kind: "stale",
+      summary: "old",
+      status: "open",
+      submitted_by: "u",
+      created_at: new Date().toISOString(),
+    });
+    expect(existsSync(path.join(feedbackRoot, "finance", "fb_1.json"))).toBe(true);
+    expect(await store.listFiles("finance")).toEqual(["ok.md"]);
+
+    await expect(
+      store.putFeedback!("finance", {
+        id: "../escape",
+        bundle: "finance",
+        kind: "other",
+        summary: "x",
+        status: "open",
+        submitted_by: "u",
+        created_at: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(/invalid feedback_id/);
+  });
+
+  it("lists and deletes proposals without touching the live bundle", async () => {
+    const proposal = await store.openProposal!("finance");
+    await proposal.putDraft(
+      "notes/a.md",
+      new TextEncoder().encode("---\ntype: Note\n---\n"),
+    );
+    const listed = await store.listProposals!("finance");
+    expect(listed.some((p) => p.proposalId === proposal.proposalId)).toBe(true);
+    const deleted = await store.deleteProposal!(
+      "finance",
+      proposal.proposalId,
+    );
+    expect(deleted.deleted).toContain("notes/a.md");
+    expect(await store.listFiles("finance")).toEqual(["ok.md"]);
+  });
+});

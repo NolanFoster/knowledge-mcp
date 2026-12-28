@@ -36,6 +36,7 @@ describe("authorize scopes", () => {
     const p = principal(["mcp:okf"]);
     expect(() => authorize(p, "finance", "read")).not.toThrow();
     expect(() => authorize(p, "finance", "audit")).not.toThrow();
+    expect(() => authorize(p, "finance", "feedback")).not.toThrow();
     expectAuthError(() => authorize(p, "finance", "write"), 403, "insufficient_scope");
     expectAuthError(() => authorize(p, "finance", "propose"), 403, "insufficient_scope");
   });
@@ -44,10 +45,19 @@ describe("authorize scopes", () => {
     const reader = principal(["okf:read"]);
     expect(() => authorize(reader, "finance", "read")).not.toThrow();
     expectAuthError(() => authorize(reader, "finance", "write"), 403, "insufficient_scope");
+    expectAuthError(() => authorize(reader, "finance", "feedback"), 403, "insufficient_scope");
 
     const writer = principal(["okf:write"]);
     expect(() => authorize(writer, "finance", "read")).not.toThrow();
     expect(() => authorize(writer, "finance", "write")).not.toThrow();
+    expect(() => authorize(writer, "finance", "feedback")).not.toThrow();
+  });
+
+  it("okf:feedback allows feedback submission only", () => {
+    const p = principal(["okf:feedback"]);
+    expect(() => authorize(p, "finance", "feedback")).not.toThrow();
+    expectAuthError(() => authorize(p, "finance", "read"), 403, "insufficient_scope");
+    expectAuthError(() => authorize(p, "finance", "write"), 403, "insufficient_scope");
   });
 
   it("a principal with no scopes is denied everything", () => {
@@ -70,10 +80,21 @@ describe("static AUTH_TOKEN principals (review item 3)", () => {
     expect(() => authorize(rw, "finance", "write")).not.toThrow();
   });
 
+  it("adds okf:feedback when OKF_ALLOW_FEEDBACK is enabled without writes", () => {
+    const fb = principalFromTokenMode(
+      { authToken: "secret", allowWrites: false, allowFeedback: true },
+      "secret",
+    );
+    expect([...fb.scopes].sort()).toEqual(["okf:feedback", "okf:read"]);
+    expect(() => authorize(fb, "finance", "feedback")).not.toThrow();
+    expectAuthError(() => authorize(fb, "finance", "write"), 403, "insufficient_scope");
+  });
+
   it("unauthenticated local mode is read-only by default", () => {
     const anon = principalFromTokenMode({}, undefined);
     expect([...anon.scopes]).toEqual(["okf:read"]);
     expectAuthError(() => authorize(anon, "finance", "write"), 403, "insufficient_scope");
+    expectAuthError(() => authorize(anon, "finance", "feedback"), 403, "insufficient_scope");
   });
 
   it("rejects a wrong or missing token with 401", () => {
@@ -155,5 +176,6 @@ describe("WWW-Authenticate and metadata", () => {
       oauthIssuer: "https://auth.example.com",
     });
     expect(meta.scopes_supported).toContain("mcp:okf");
+    expect(meta.scopes_supported).toContain("okf:feedback");
   });
 });

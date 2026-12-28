@@ -52,6 +52,7 @@ async function main(): Promise<void> {
   const store = new FsBundleStore({
     bundles,
     draftsRoot: path.resolve(process.cwd(), ".okf-drafts"),
+    feedbackRoot: path.resolve(process.cwd(), ".okf-feedback"),
   });
   const caps = capsFromEnv(process.env as Record<string, string | undefined>);
   const auth = authConfigFromEnv(

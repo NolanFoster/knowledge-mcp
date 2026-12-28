@@ -10,6 +10,7 @@ interface Env {
   }>;
   AUTH_TOKEN?: string;
   OKF_ALLOW_WRITES?: string;
+  OKF_ALLOW_FEEDBACK?: string;
   OAUTH_AUDIENCE?: string;
   OAUTH_JWKS_URL?: string;
   OAUTH_UPGRADE_URL?: string;

@@ -17,6 +17,7 @@ export async function createLocalKnowledgeService(opts: {
   directWriteBundles?: string[];
   nowMs?: number;
   reindex?: boolean;
+  feedbackAuditPageSize?: number;
 }): Promise<KnowledgeService> {
   const caps = opts.caps ?? capsFromEnv();
   const ids = opts.bundleIds ?? (await opts.store.listBundles());
@@ -52,5 +53,6 @@ export async function createLocalKnowledgeService(opts: {
     bundles,
     caps,
     nowMs: opts.nowMs,
+    feedbackAuditPageSize: opts.feedbackAuditPageSize,
   });
 }

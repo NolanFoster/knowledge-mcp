@@ -18,13 +18,23 @@ import path from "node:path";
 import { guardBundlePath, PathGuardError } from "../okf/paths.js";
 import {
   PreconditionFailedError,
+  DRAFT_BASE_META_FILENAME,
+  guardOpaqueId,
+  isDraftContentPath,
+  normalizePutDraftOpts,
   type BundleStore,
+  type DraftBaseManifest,
+  type DraftBaseMeta,
   type FileContent,
   type FileHead,
   type ProposalHandle,
+  type ProposalSummary,
   type PutResult,
   type DeleteResult,
   type WatchHandle,
+  type FeedbackRecord,
+  type FeedbackListFilter,
+  type FeedbackListResult,
 } from "./types.js";
 
 export interface FsStoreOptions {
@@ -32,19 +42,26 @@ export interface FsStoreOptions {
   bundles: Record<string, string>;
   /** Root for draft proposals (outside bundle roots). */
   draftsRoot?: string;
+  /** Root for feedback records (outside bundle roots). */
+  feedbackRoot?: string;
 }
 
 export class FsBundleStore implements BundleStore {
   private readonly bundles: Record<string, string>;
   private readonly draftsRoot: string;
+  private readonly feedbackRoot: string;
   private readonly cursors = new Map<string, string>();
   private readonly changes = new Map<string, Array<{ path: string; etag?: string; deleted?: boolean; cursor: string }>>();
 
   constructor(opts: FsStoreOptions) {
     this.bundles = { ...opts.bundles };
-    this.draftsRoot =
-      opts.draftsRoot ??
-      path.join(Object.values(opts.bundles)[0] ? path.dirname(Object.values(opts.bundles)[0]!) : process.cwd(), ".okf-drafts");
+    const sibling =
+      Object.values(opts.bundles)[0]
+        ? path.dirname(Object.values(opts.bundles)[0]!)
+        : process.cwd();
+    this.draftsRoot = opts.draftsRoot ?? path.join(sibling, ".okf-drafts");
+    this.feedbackRoot =
+      opts.feedbackRoot ?? path.join(sibling, ".okf-feedback");
   }
 
   async listBundles(): Promise<string[]> {
@@ -160,39 +177,196 @@ export class FsBundleStore implements BundleStore {
   async openProposal(bundleId: string): Promise<ProposalHandle> {
     this.root(bundleId);
     const proposalId = `prop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const draftPrefix = path.join(this.draftsRoot, bundleId, proposalId);
-    await mkdir(draftPrefix, { recursive: true });
+    return this.makeProposalHandle(bundleId, proposalId, true);
+  }
 
+  async listProposals(bundleId: string): Promise<ProposalSummary[]> {
+    this.root(bundleId);
+    const base = path.join(this.draftsRoot, bundleId);
+    let entries;
+    try {
+      entries = await readdir(base, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const out: ProposalSummary[] = [];
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+      let proposalId: string;
+      try {
+        proposalId = guardOpaqueId(ent.name, "proposal_id");
+      } catch {
+        continue;
+      }
+      const draftPrefix = path.join(base, proposalId);
+      const rawPaths: string[] = [];
+      await walk(draftPrefix, draftPrefix, rawPaths, "");
+      const paths = rawPaths.filter(isDraftContentPath);
+      let updatedAt = new Date(0).toISOString();
+      for (const rel of paths) {
+        try {
+          const st = await stat(path.join(draftPrefix, rel));
+          const iso = st.mtime.toISOString();
+          if (iso > updatedAt) updatedAt = iso;
+        } catch {
+          /* skip */
+        }
+      }
+      out.push({ proposalId, paths: paths.sort(), updatedAt });
+    }
+    return out.sort((a, b) => a.proposalId.localeCompare(b.proposalId));
+  }
+
+  async openProposalById(
+    bundleId: string,
+    proposalId: string,
+  ): Promise<ProposalHandle | null> {
+    this.root(bundleId);
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const draftPrefix = path.join(this.draftsRoot, bundleId, id);
+    try {
+      const st = await stat(draftPrefix);
+      if (!st.isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    return this.makeProposalHandle(bundleId, id, false);
+  }
+
+  async deleteProposal(
+    bundleId: string,
+    proposalId: string,
+    rawPath?: string,
+  ): Promise<{ deleted: string[] }> {
+    this.root(bundleId);
+    const id = guardOpaqueId(proposalId, "proposal_id");
+    const draftPrefix = path.join(this.draftsRoot, bundleId, id);
+    const rootReal = await ensureRootReal(draftPrefix);
+    if (rawPath != null) {
+      const rel = guardBundlePath(rawPath);
+      const abs = await resolveUnderRoot(rootReal, rel);
+      try {
+        await rm(abs, { force: true });
+        await removeDraftBaseEntry(rootReal, rel);
+        return { deleted: [rel] };
+      } catch {
+        return { deleted: [] };
+      }
+    }
+    const rawPaths: string[] = [];
+    await walk(draftPrefix, draftPrefix, rawPaths, "");
+    const paths = rawPaths.filter(isDraftContentPath);
+    await rm(draftPrefix, { recursive: true, force: true });
+    return { deleted: paths.sort() };
+  }
+
+  async putFeedback(bundleId: string, record: FeedbackRecord): Promise<void> {
+    this.root(bundleId);
+    const id = guardOpaqueId(record.id, "feedback_id");
+    const dir = path.join(this.feedbackRoot, bundleId);
+    await mkdir(dir, { recursive: true });
+    const rootReal = await ensureRootReal(dir);
+    const abs = await resolveUnderRoot(rootReal, `${id}.json`);
+    const body = new TextEncoder().encode(
+      JSON.stringify({ ...record, id, bundle: bundleId }, null, 2),
+    );
+    await writeFile(abs, body);
+  }
+
+  async getFeedback(
+    bundleId: string,
+    feedbackId: string,
+  ): Promise<FeedbackRecord | null> {
+    this.root(bundleId);
+    const id = guardOpaqueId(feedbackId, "feedback_id");
+    const dir = path.join(this.feedbackRoot, bundleId);
+    let rootReal: string;
+    try {
+      rootReal = await ensureRootReal(dir);
+    } catch {
+      return null;
+    }
+    const abs = await resolveUnderRoot(rootReal, `${id}.json`);
+    try {
+      const text = await readFile(abs, "utf8");
+      return JSON.parse(text) as FeedbackRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  async listFeedback(
+    bundleId: string,
+    filter: FeedbackListFilter = {},
+  ): Promise<FeedbackListResult> {
+    this.root(bundleId);
+    const dir = path.join(this.feedbackRoot, bundleId);
+    let entries;
+    try {
+      entries = await readdir(dir);
+    } catch {
+      return { items: [], next_cursor: null, total: 0 };
+    }
+    const items: FeedbackRecord[] = [];
+    for (const name of entries) {
+      if (!name.endsWith(".json") || name.startsWith(".")) continue;
+      const id = name.slice(0, -".json".length);
+      try {
+        guardOpaqueId(id, "feedback_id");
+      } catch {
+        continue;
+      }
+      const record = await this.getFeedback(bundleId, id);
+      if (record) items.push(record);
+    }
+    return paginateFeedback(items, filter);
+  }
+
+  private makeProposalHandle(
+    bundleId: string,
+    proposalId: string,
+    create: boolean,
+  ): ProposalHandle {
+    const draftPrefix = path.join(this.draftsRoot, bundleId, proposalId);
     return {
       proposalId,
       draftPrefix: `.okf-drafts/${bundleId}/${proposalId}`,
-      putDraft: async (rawPath, body) => {
+      putDraft: async (rawPath, body, opts) => {
+        if (create) await mkdir(draftPrefix, { recursive: true });
         const rel = guardBundlePath(rawPath);
-        const abs = path.join(draftPrefix, rel);
-        // Ensure draft stays under draftPrefix
-        const realParent = await realpath(draftPrefix).catch(async () => {
-          await mkdir(draftPrefix, { recursive: true });
-          return realpath(draftPrefix);
-        });
+        const normalized = normalizePutDraftOpts(opts);
+        const rootReal = await ensureRootReal(draftPrefix);
+        const abs = await resolveUnderRoot(rootReal, rel, { mkdir: true });
         await mkdir(path.dirname(abs), { recursive: true });
-        const resolved = path.resolve(abs);
-        if (!resolved.startsWith(realParent + path.sep) && resolved !== realParent) {
-          throw new PathGuardError("draft path escapes proposal prefix");
-        }
+        // Re-check after mkdir: ancestors must still resolve under draftPrefix.
+        await resolveUnderRoot(rootReal, rel);
         await writeFile(abs, body);
+        if (normalized.baseEtag !== undefined) {
+          await upsertDraftBaseEntry(rootReal, rel, {
+            baseEtag: normalized.baseEtag,
+          });
+        }
         return { path: rel, etag: etagOf(body), created: true };
       },
       getDraft: async (rawPath) => {
         const rel = guardBundlePath(rawPath);
-        const abs = path.join(draftPrefix, rel);
+        let rootReal: string;
+        try {
+          rootReal = await ensureRootReal(draftPrefix);
+        } catch {
+          return null;
+        }
+        const abs = await resolveUnderRoot(rootReal, rel);
         try {
           const body = await readFile(abs);
+          const st = await stat(abs);
           return {
             path: rel,
             size: body.byteLength,
             etag: etagOf(body),
             body,
             text: new TextDecoder().decode(body),
+            updatedAt: st.mtime.toISOString(),
           };
         } catch {
           return null;
@@ -201,7 +375,18 @@ export class FsBundleStore implements BundleStore {
       listDrafts: async () => {
         const out: string[] = [];
         await walk(draftPrefix, draftPrefix, out, "");
-        return out;
+        return out.filter(isDraftContentPath);
+      },
+      getDraftBase: async (rawPath) => {
+        const rel = guardBundlePath(rawPath);
+        let rootReal: string;
+        try {
+          rootReal = await ensureRootReal(draftPrefix);
+        } catch {
+          return null;
+        }
+        const manifest = await readDraftBaseManifest(rootReal);
+        return manifest[rel] ?? null;
       },
     };
   }
@@ -230,29 +415,7 @@ export class FsBundleStore implements BundleStore {
       }
       throw new PathGuardError(`bundle root missing: ${bundleId}`);
     });
-
-    let cur = rootReal;
-    for (const seg of rel.split("/")) {
-      cur = path.join(cur, seg);
-      let real: string;
-      try {
-        real = await realpath(cur);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-          try {
-            await lstat(cur);
-          } catch {
-            break;
-          }
-          throw new PathGuardError("dangling symlink in bundle path");
-        }
-        throw e;
-      }
-      if (!isInside(rootReal, real)) {
-        throw new PathGuardError("symlink or path escapes bundle root");
-      }
-    }
-    return path.join(rootReal, ...rel.split("/"));
+    return resolveUnderRoot(rootReal, rel, opts);
   }
 
   private recordChange(
@@ -268,6 +431,121 @@ export class FsBundleStore implements BundleStore {
     list.push({ path: filePath, etag, deleted, cursor });
     this.changes.set(bundleId, list);
   }
+}
+
+/**
+ * Walk every existing path segment under `rootReal` with realpath, so a symlink
+ * ancestor cannot redirect reads or writes outside the allowed root.
+ */
+async function resolveUnderRoot(
+  rootReal: string,
+  rel: string,
+  opts?: { mkdir?: boolean },
+): Promise<string> {
+  let cur = rootReal;
+  const segments = rel.split("/").filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    cur = path.join(cur, seg);
+    let real: string;
+    try {
+      real = await realpath(cur);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        try {
+          await lstat(cur);
+        } catch {
+          // Missing path: remaining segments are created later when mkdir is set.
+          if (opts?.mkdir) {
+            return path.join(rootReal, ...segments);
+          }
+          break;
+        }
+        throw new PathGuardError("dangling symlink in path");
+      }
+      throw e;
+    }
+    if (!isInside(rootReal, real)) {
+      throw new PathGuardError("symlink or path escapes allowed root");
+    }
+  }
+  return path.join(rootReal, ...segments);
+}
+
+async function ensureRootReal(dir: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  return realpath(dir);
+}
+
+async function readDraftBaseManifest(
+  rootReal: string,
+): Promise<DraftBaseManifest> {
+  const abs = path.join(rootReal, DRAFT_BASE_META_FILENAME);
+  try {
+    const text = await readFile(abs, "utf8");
+    const parsed = JSON.parse(text) as DraftBaseManifest;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeDraftBaseManifest(
+  rootReal: string,
+  manifest: DraftBaseManifest,
+): Promise<void> {
+  const abs = path.join(rootReal, DRAFT_BASE_META_FILENAME);
+  if (Object.keys(manifest).length === 0) {
+    await rm(abs, { force: true });
+    return;
+  }
+  await writeFile(abs, JSON.stringify(manifest, null, 2));
+}
+
+async function upsertDraftBaseEntry(
+  rootReal: string,
+  rel: string,
+  meta: DraftBaseMeta,
+): Promise<void> {
+  const manifest = await readDraftBaseManifest(rootReal);
+  manifest[rel] = meta;
+  await writeDraftBaseManifest(rootReal, manifest);
+}
+
+async function removeDraftBaseEntry(
+  rootReal: string,
+  rel: string,
+): Promise<void> {
+  const manifest = await readDraftBaseManifest(rootReal);
+  if (!(rel in manifest)) return;
+  delete manifest[rel];
+  await writeDraftBaseManifest(rootReal, manifest);
+}
+
+function paginateFeedback(
+  items: FeedbackRecord[],
+  filter: FeedbackListFilter,
+): FeedbackListResult {
+  let filtered = items;
+  const status = filter.status ?? "open";
+  if (status !== "all") {
+    filtered = filtered.filter((f) => f.status === status);
+  }
+  if (filter.concept_id) {
+    filtered = filtered.filter((f) => f.concept_id === filter.concept_id);
+  }
+  if (filter.kind) {
+    filtered = filtered.filter((f) => f.kind === filter.kind);
+  }
+  filtered.sort(
+    (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+  );
+  const limit = filter.limit ?? 50;
+  const offset = filter.cursor ? Number(filter.cursor) || 0 : 0;
+  const page = filtered.slice(offset, offset + limit);
+  const next =
+    offset + limit < filtered.length ? String(offset + limit) : null;
+  return { items: page, next_cursor: next, total: filtered.length };
 }
 
 async function walk(

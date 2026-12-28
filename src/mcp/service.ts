@@ -11,6 +11,8 @@ import {
   wrapUntrusted,
   guardBundlePath,
   isReservedBasename,
+  pathFromConceptId,
+  conceptIdFromPath,
   PathGuardError,
   type OkfCaps,
   DEFAULT_CAPS,
@@ -19,7 +21,15 @@ import {
 import { authorize, type Principal, AuthError } from "../auth/index.js";
 import type { BundleIndexClient } from "../indexing/client.js";
 import type { BundleStore } from "../store/types.js";
-import { PreconditionFailedError } from "../store/types.js";
+import {
+  PreconditionFailedError,
+  FEEDBACK_BOUNDS,
+  FEEDBACK_KINDS,
+  guardOpaqueId,
+  type FeedbackKind,
+  type FeedbackRecord,
+  type FeedbackStatus,
+} from "../store/types.js";
 
 export interface BundleRuntime {
   store: BundleStore;
@@ -34,6 +44,8 @@ export interface KnowledgeServiceOptions {
   nowMs?: number;
   /** Actor string for generated.by */
   actor?: string;
+  /** Page size when collecting open feedback for audit_bundle (default 500). */
+  feedbackAuditPageSize?: number;
 }
 
 export class KnowledgeService {
@@ -41,12 +53,14 @@ export class KnowledgeService {
   private readonly caps: OkfCaps;
   private nowMs: number;
   private readonly actor: string;
+  private readonly feedbackAuditPageSize: number;
 
   constructor(opts: KnowledgeServiceOptions) {
     this.bundles = opts.bundles;
     this.caps = opts.caps ?? DEFAULT_CAPS;
     this.nowMs = opts.nowMs ?? Date.now();
     this.actor = opts.actor ?? "knowledge-mcp/0.3.0";
+    this.feedbackAuditPageSize = opts.feedbackAuditPageSize ?? 500;
   }
 
   private rt(bundleId: string): BundleRuntime {
@@ -252,6 +266,7 @@ export class KnowledgeService {
         "duplicate_paths",
         "conformance",
         "caps",
+        "feedback",
       ],
     );
 
@@ -435,6 +450,29 @@ export class KnowledgeService {
       }
     }
 
+    if (checks.has("feedback") && rt.store.listFeedback) {
+      let cursor: string | undefined;
+      do {
+        const page = await rt.store.listFeedback(args.bundle, {
+          status: "open",
+          limit: this.feedbackAuditPageSize,
+          cursor,
+        });
+        for (const item of page.items) {
+          findings.push({
+            check: "feedback",
+            severity: "info",
+            feedback_id: item.id,
+            kind: item.kind,
+            path: item.path ?? null,
+            concept_id: item.concept_id ?? null,
+            summary: wrapUntrusted(item.summary),
+          });
+        }
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+    }
+
     // Pagination
     const limit = args.limit ?? 100;
     const offset = args.cursor ? Number(args.cursor) || 0 : 0;
@@ -521,14 +559,18 @@ export class KnowledgeService {
     if (!rt.store.openProposal) {
       throw new Error("store does not support proposals");
     }
+    const live = await rt.store.headFile(args.bundle, path);
     const proposal = await rt.store.openProposal(args.bundle);
-    const put = await proposal.putDraft(path, bodyBytes);
+    const put = await proposal.putDraft(path, bodyBytes, {
+      baseEtag: live?.etag ?? null,
+    });
     return {
       staged: true,
       proposal_id: proposal.proposalId,
       draft_prefix: proposal.draftPrefix,
       path,
       etag: put.etag,
+      base_etag: live?.etag ?? null,
       status: "draft",
       note: "Draft staged outside bundle root; not live until applied.",
     };
@@ -626,15 +668,370 @@ export class KnowledgeService {
       throw new Error("store does not support proposals");
     }
     const proposal = await rt.store.openProposal(args.bundle);
-    const put = await proposal.putDraft(path, new TextEncoder().encode(content));
+    const put = await proposal.putDraft(
+      path,
+      new TextEncoder().encode(content),
+      { baseEtag: file.etag },
+    );
     return {
       staged: true,
       proposal_id: proposal.proposalId,
       draft_prefix: proposal.draftPrefix,
       path,
       etag: put.etag,
+      base_etag: file.etag,
       diff,
       status: "draft",
+    };
+  }
+
+  async submitFeedback(
+    principal: Principal,
+    args: {
+      bundle: string;
+      concept_id?: string;
+      path?: string;
+      kind: FeedbackKind;
+      summary: string;
+      details?: string;
+      suggested_sources?: unknown[];
+    },
+  ) {
+    authorize(principal, args.bundle, "feedback");
+    const rt = this.rt(args.bundle);
+    if (!rt.store.putFeedback) {
+      throw new Error("store does not support feedback");
+    }
+    if (!FEEDBACK_KINDS.includes(args.kind)) {
+      throw new Error(`invalid feedback kind: ${args.kind}`);
+    }
+    assertUtf8Bound("summary", args.summary, FEEDBACK_BOUNDS.summary);
+    if (args.details != null) {
+      assertUtf8Bound("details", args.details, FEEDBACK_BOUNDS.details);
+    }
+    if (args.suggested_sources != null) {
+      const json = JSON.stringify(args.suggested_sources);
+      assertUtf8Bound(
+        "suggested_sources",
+        json,
+        FEEDBACK_BOUNDS.suggestedSourcesJson,
+      );
+    }
+
+    let path: string | undefined;
+    let conceptId: string | undefined = args.concept_id;
+    if (args.path != null) {
+      path = guardBundlePath(args.path);
+      conceptId = conceptId ?? conceptIdFromPath(path);
+    } else if (args.concept_id != null) {
+      conceptId = args.concept_id;
+      path = pathFromConceptId(args.concept_id);
+      // Validate derived path shape without requiring the file to exist.
+      guardBundlePath(path);
+    }
+
+    const id = `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const record: FeedbackRecord = {
+      id,
+      bundle: args.bundle,
+      concept_id: conceptId,
+      path,
+      kind: args.kind,
+      summary: args.summary,
+      details: args.details,
+      suggested_sources: args.suggested_sources,
+      status: "open",
+      submitted_by: principal.sub,
+      created_at: new Date(this.nowMs).toISOString(),
+      resolved_at: null,
+      resolved_by: null,
+      resolution_note: null,
+    };
+    await rt.store.putFeedback(args.bundle, record);
+    return {
+      id: record.id,
+      bundle: record.bundle,
+      status: record.status,
+      kind: record.kind,
+      concept_id: record.concept_id ?? null,
+      path: record.path ?? null,
+      created_at: record.created_at,
+    };
+  }
+
+  async listFeedback(
+    principal: Principal,
+    args: {
+      bundle: string;
+      status?: FeedbackStatus | "all";
+      concept_id?: string;
+      kind?: FeedbackKind;
+      limit?: number;
+      cursor?: string;
+    },
+  ) {
+    authorize(principal, args.bundle, "read");
+    const rt = this.rt(args.bundle);
+    if (!rt.store.listFeedback) {
+      throw new Error("store does not support feedback");
+    }
+    const result = await rt.store.listFeedback(args.bundle, {
+      status: args.status ?? "open",
+      concept_id: args.concept_id,
+      kind: args.kind,
+      limit: args.limit,
+      cursor: args.cursor,
+    });
+    return {
+      items: result.items.map((item) => ({
+        id: item.id,
+        bundle: item.bundle,
+        concept_id: item.concept_id ?? null,
+        path: item.path ?? null,
+        kind: item.kind,
+        summary: wrapUntrusted(item.summary),
+        details:
+          item.details != null ? wrapUntrusted(item.details) : null,
+        suggested_sources: item.suggested_sources ?? null,
+        status: item.status,
+        submitted_by: item.submitted_by,
+        created_at: item.created_at,
+        resolved_at: item.resolved_at ?? null,
+        resolved_by: item.resolved_by ?? null,
+        resolution_note:
+          item.resolution_note != null
+            ? wrapUntrusted(item.resolution_note)
+            : null,
+      })),
+      next_cursor: result.next_cursor,
+      total: result.total,
+    };
+  }
+
+  async resolveFeedback(
+    principal: Principal,
+    args: {
+      bundle: string;
+      feedback_id: string;
+      resolution_note?: string;
+    },
+  ) {
+    authorize(principal, args.bundle, "write");
+    const rt = this.rt(args.bundle);
+    if (!rt.store.getFeedback || !rt.store.putFeedback) {
+      throw new Error("store does not support feedback");
+    }
+    const id = guardOpaqueId(args.feedback_id, "feedback_id");
+    const existing = await rt.store.getFeedback(args.bundle, id);
+    if (!existing) throw new Error(`feedback not found: ${id}`);
+    if (args.resolution_note != null) {
+      assertUtf8Bound(
+        "resolution_note",
+        args.resolution_note,
+        FEEDBACK_BOUNDS.resolutionNote,
+      );
+    }
+    const updated: FeedbackRecord = {
+      ...existing,
+      status: "resolved",
+      resolved_at: new Date(this.nowMs).toISOString(),
+      resolved_by: principal.sub,
+      resolution_note: args.resolution_note ?? existing.resolution_note ?? null,
+    };
+    await rt.store.putFeedback(args.bundle, updated);
+    return {
+      id: updated.id,
+      status: updated.status,
+      resolved_at: updated.resolved_at,
+      resolved_by: updated.resolved_by,
+      resolution_note:
+        updated.resolution_note != null
+          ? wrapUntrusted(updated.resolution_note)
+          : null,
+    };
+  }
+
+  async listDrafts(
+    principal: Principal,
+    args: {
+      bundle: string;
+      proposal_id?: string;
+    },
+  ) {
+    authorize(principal, args.bundle, "read");
+    const rt = this.rt(args.bundle);
+    if (!rt.store.listProposals || !rt.store.openProposalById) {
+      throw new Error("store does not support draft listing");
+    }
+
+    if (args.proposal_id == null) {
+      const proposals = await rt.store.listProposals(args.bundle);
+      return {
+        drafts: proposals.map((p) => ({
+          proposal_id: p.proposalId,
+          paths: p.paths,
+          updated_at: p.updatedAt,
+        })),
+      };
+    }
+
+    const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
+    const handle = await rt.store.openProposalById(args.bundle, proposalId);
+    if (!handle) throw new Error(`draft not found: ${proposalId}`);
+    const paths = await handle.listDrafts();
+    const files = [];
+    for (const p of paths) {
+      const draft = await handle.getDraft(p);
+      if (!draft?.text) continue;
+      const live = await rt.store.getFile(args.bundle, p);
+      const liveText = live?.text ?? "";
+      files.push({
+        path: p,
+        etag: draft.etag,
+        updated_at: draft.updatedAt ?? null,
+        content: wrapUntrusted(draft.text),
+        diff: wrapUntrusted(unifiedDiff(liveText, draft.text, p)),
+        live_etag: live?.etag ?? null,
+      });
+    }
+    return {
+      proposal_id: proposalId,
+      paths,
+      files,
+    };
+  }
+
+  async applyDraft(
+    principal: Principal,
+    args: {
+      bundle: string;
+      proposal_id: string;
+      path?: string;
+      ifMatch?: string;
+      promote_status?: "current" | "draft";
+    },
+  ) {
+    authorize(principal, args.bundle, "write");
+    const rt = this.rt(args.bundle);
+    if (
+      !rt.store.openProposalById ||
+      !rt.store.deleteProposal
+    ) {
+      throw new Error("store does not support applying drafts");
+    }
+
+    const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
+    const handle = await rt.store.openProposalById(args.bundle, proposalId);
+    if (!handle) throw new Error(`draft not found: ${proposalId}`);
+
+    const allPaths = await handle.listDrafts();
+    const paths =
+      args.path != null
+        ? [guardBundlePath(args.path)]
+        : allPaths.map((p) => guardBundlePath(p));
+    if (paths.length === 0) {
+      throw new Error(`draft ${proposalId} has no staged files`);
+    }
+
+    const promoteStatus = args.promote_status ?? "current";
+    const applied: Array<Record<string, unknown>> = [];
+
+    for (const path of paths) {
+      const draft = await handle.getDraft(path);
+      if (!draft?.text) {
+        throw new Error(`draft file missing: ${path}`);
+      }
+
+      let content = draft.text;
+      content = patchFrontmatterLossless(content, { status: promoteStatus });
+
+      const analyzed = analyzeMarkdownFile(path, content, this.caps, this.nowMs);
+      if (analyzed.warning?.includes("exceeds")) {
+        throw new Error(analyzed.warning);
+      }
+      if (!analyzed.concept) {
+        throw new Error(
+          `not a valid OKF concept: ${analyzed.skippedReason ?? "unknown"}`,
+        );
+      }
+      if (
+        analyzed.parse.hasDuplicateKeys ||
+        analyzed.parse.hasAnchorsOrAliases
+      ) {
+        throw new Error(analyzed.parse.errors.join("; "));
+      }
+
+      const bodyBytes = new TextEncoder().encode(content);
+      if (bodyBytes.byteLength > this.caps.maxFileBytes) {
+        throw new Error(
+          `file exceeds OKF_MAX_FILE_BYTES (${this.caps.maxFileBytes})`,
+        );
+      }
+
+      const live = await rt.store.getFile(args.bundle, path);
+      const baseMeta = await handle.getDraftBase(path);
+      const ifMatch = resolveApplyIfMatch(path, live?.etag ?? null, {
+        explicitIfMatch: args.ifMatch,
+        baseMeta,
+      });
+
+      const result = await rt.index.writeThrough({
+        path,
+        content,
+        ifMatch,
+        logKind: live ? "Update" : "Creation",
+      });
+
+      // Only delete the staged draft after a successful write-through.
+      await rt.store.deleteProposal(args.bundle, proposalId, path);
+      applied.push({
+        path: result.path,
+        etag: result.etag,
+        status: promoteStatus,
+        written: true,
+      });
+    }
+
+    // If the proposal is now empty, remove its directory/prefix.
+    const remaining = await rt.store.openProposalById(args.bundle, proposalId);
+    if (remaining) {
+      const left = await remaining.listDrafts();
+      if (left.length === 0) {
+        await rt.store.deleteProposal(args.bundle, proposalId);
+      }
+    }
+
+    return {
+      proposal_id: proposalId,
+      applied,
+    };
+  }
+
+  async discardDraft(
+    principal: Principal,
+    args: {
+      bundle: string;
+      proposal_id: string;
+      path?: string;
+    },
+  ) {
+    authorize(principal, args.bundle, "write");
+    const rt = this.rt(args.bundle);
+    if (!rt.store.deleteProposal || !rt.store.openProposalById) {
+      throw new Error("store does not support discarding drafts");
+    }
+    const proposalId = guardOpaqueId(args.proposal_id, "proposal_id");
+    const existing = await rt.store.openProposalById(args.bundle, proposalId);
+    if (!existing) throw new Error(`draft not found: ${proposalId}`);
+    const path = args.path != null ? guardBundlePath(args.path) : undefined;
+    const result = await rt.store.deleteProposal(
+      args.bundle,
+      proposalId,
+      path,
+    );
+    return {
+      proposal_id: proposalId,
+      deleted: result.deleted,
     };
   }
 
@@ -655,6 +1052,67 @@ export class KnowledgeService {
       text: wrapUntrusted(file.text),
     };
   }
+}
+
+function assertUtf8Bound(label: string, value: string, maxBytes: number): void {
+  const bytes = new TextEncoder().encode(value).byteLength;
+  if (bytes > maxBytes) {
+    throw new Error(`${label} exceeds ${maxBytes} bytes (got ${bytes})`);
+  }
+}
+
+/**
+ * Resolve the live-file precondition for apply_draft.
+ * Prefers an explicit ifMatch; otherwise uses the base ETag recorded at staging
+ * time so intervening live edits cannot be silently overwritten.
+ */
+export function resolveApplyIfMatch(
+  path: string,
+  liveEtag: string | null,
+  opts: {
+    explicitIfMatch?: string;
+    baseMeta: { baseEtag: string | null } | null;
+  },
+): string | null {
+  if (opts.explicitIfMatch != null) {
+    if (liveEtag == null) {
+      throw new PreconditionFailedError(
+        `ifMatch provided but live file missing: ${path}`,
+      );
+    }
+    if (liveEtag !== opts.explicitIfMatch) {
+      throw new PreconditionFailedError(
+        `ifMatch mismatch for ${path}: expected ${opts.explicitIfMatch}, got ${liveEtag}`,
+      );
+    }
+    return opts.explicitIfMatch;
+  }
+
+  if (opts.baseMeta) {
+    const expected = opts.baseMeta.baseEtag;
+    if (expected == null) {
+      if (liveEtag != null) {
+        throw new PreconditionFailedError(
+          `live file appeared after draft was staged: ${path}`,
+        );
+      }
+      return null;
+    }
+    if (liveEtag == null || liveEtag !== expected) {
+      throw new PreconditionFailedError(
+        `base revision mismatch for ${path}: expected ${expected}, got ${liveEtag ?? "missing"}`,
+      );
+    }
+    return expected;
+  }
+
+  // Legacy drafts with no recorded base: refuse silent overwrite of live files.
+  if (liveEtag != null) {
+    throw new PreconditionFailedError(
+      `explicit ifMatch required to apply draft over existing file without recorded base revision: ${path}`,
+    );
+  }
+  return null;
 }
 
 export function parseOkfUri(uri: string): { bundle: string; path: string } {

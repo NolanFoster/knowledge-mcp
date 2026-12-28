@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Feedback reporting tools: `submit_feedback`, `list_feedback`, `resolve_feedback` (records stored outside the live bundle as `_feedback/` / `.okf-feedback/`)
+- Draft lifecycle tools: `list_drafts`, `apply_draft`, `discard_draft` (staged under `_drafts/` / `.okf-drafts/`)
+- `audit_bundle` default checks include `feedback` (open items surfaced as findings with untrusted-wrapped summaries)
+- OAuth scope `okf:feedback` (advertised in RFC 9728 `scopes_supported`); static-token env `OKF_ALLOW_FEEDBACK` for feedback without full write access
+
+### Security
+
+- Feedback submission requires `okf:write`, `mcp:okf`, or `okf:feedback` (OAuth) / `OKF_ALLOW_WRITES` or `OKF_ALLOW_FEEDBACK` (static token); resolving feedback still needs `okf:write`
+- Feedback and draft FS paths use the same symlink/ancestor `realpath` guards as live bundle writes
+
 ## [0.3.0] — 2026-12-27
 
 ### Added
