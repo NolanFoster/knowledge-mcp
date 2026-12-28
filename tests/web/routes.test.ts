@@ -110,6 +110,16 @@ describe("bundles page", () => {
     expect((await send("GET", "/bundles/api/bundles", `__Host-okf_at=${ann}|${FULL}`)).status).toBe(404);
   });
 
+  it("serves its font itself, cacheable for good", async () => {
+    const html = await (await send("GET", "/bundles")).text();
+    const path = /href="([^"]+\.woff2)"/.exec(html)![1]!;
+    const res = await send("GET", path);
+    expect(res.headers.get("content-type")).toBe("font/woff2");
+    expect(res.headers.get("cache-control")).toContain("immutable");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("wOF2");
+  });
+
   it("signs in with PKCE and refuses a callback from another browser", async () => {
     const seen: URLSearchParams[] = [];
     issuer = (url, init) => {

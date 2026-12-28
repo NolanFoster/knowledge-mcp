@@ -9,6 +9,7 @@ import { unwrapUntrusted } from "../okf/untrusted.js";
 import { BundleIdError } from "../registry/ids.js";
 import { LifecycleError } from "../registry/lifecycle.js";
 import { PreconditionFailedError } from "../store/types.js";
+import { fontResponse } from "./font.js";
 import { bundlesPage } from "./page.js";
 import {
   beginLogin,
@@ -334,7 +335,7 @@ async function route(
         "content-type": "text/html; charset=utf-8",
         "content-security-policy":
           `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
-          "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       },
     });
   }
@@ -394,7 +395,9 @@ export async function handleWeb(
   deps: WebDeps,
 ): Promise<Response> {
   if (!isWebConfigured(env)) return json({ error: "not_configured" }, 404);
-  const response = await route(request, new URL(request.url), env, deps);
+  const url = new URL(request.url);
+  if (url.pathname === "/bundles/geist-1.woff2") return fontResponse();
+  const response = await route(request, url, env, deps);
   response.headers.set("cache-control", "no-store");
   response.headers.set("x-content-type-options", "nosniff");
   response.headers.set("referrer-policy", "same-origin");
