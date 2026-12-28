@@ -181,6 +181,48 @@ export class KnowledgeService {
     return { bundles: out };
   }
 
+  /** True for public and shared bundles, whoever asks. Not an access check. */
+  async isCatalogBundle(principal: Principal, bundle: string): Promise<boolean> {
+    if (this.directory.mode !== "registry") return false;
+    const { row } = await (
+      this.directory as RegistryDirectory
+    ).lookupBundleAndMemberBatch(principal, bundle);
+    return row != null && row.visibility !== "private";
+  }
+
+  /** One bundle with its table of contents and what the caller may do in it. */
+  async describeBundle(principal: Principal, args: { bundle: string }) {
+    const rt = await this.rt(principal, args.bundle, "read");
+    if (!rt.row) throw new Error("describeBundle needs registry mode");
+    const flags = (this.directory as RegistryDirectory).flags();
+    const may = (action: BundleAction) =>
+      authorizeBundle(principal, rt.row!, rt.memberRole, action, flags) === "allow";
+    const [entries, state] = await Promise.all([
+      rt.index.listSummaries(),
+      rt.index.getSyncState(),
+    ]);
+    await this.maybeCacheIndex(rt);
+    return {
+      id: rt.id,
+      title: rt.row.title,
+      description: rt.row.description,
+      visibility: rt.row.visibility,
+      direct_write: rt.directWrite,
+      role: rt.memberRole,
+      can: {
+        drafts: may("drafts_read"),
+        write: may("write"),
+        feedback: may("feedback_review"),
+        members: may("manage") || rt.memberRole === "editor",
+        manage: may("manage"),
+        delete: may("delete"),
+      },
+      entries,
+      index_status: state.status,
+      warnings: state.warnings,
+    };
+  }
+
   async searchKnowledge(
     principal: Principal,
     args: {

@@ -19,6 +19,12 @@ interface Env {
   OAUTH_UPGRADE_URL?: string;
   OAUTH_ISSUER?: string;
   OKF_ALLOWED_SUBJECTS?: string;
+  /** OAuth client id of the /bundles page. Unset disables the page. */
+  WEB_CLIENT_ID?: string;
+  /** Token subjects that may manage catalog bundles on the /bundles page. */
+  OKF_ADMIN_SUBJECTS?: string;
+  /** "sha256" when the issuer's sub is the SHA-256 hex of the lowercase email. */
+  OKF_SUBJECT_FROM_EMAIL?: string;
   OKF_BUNDLE_IDS?: string;
   OKF_DIRECT_WRITE_BUNDLES?: string;
   OKF_MAX_FRONTMATTER_BYTES?: string;

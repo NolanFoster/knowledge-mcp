@@ -159,6 +159,10 @@ export class BundleIndexDO
     return (await this.bind(bundleId, generation)).listEdges(conceptId);
   }
 
+  async listSummaries(bundleId: string, generation?: number) {
+    return (await this.bind(bundleId, generation)).listSummaries();
+  }
+
   async listConcepts(bundleId: string, generation?: number) {
     return (await this.bind(bundleId, generation)).listConcepts();
   }

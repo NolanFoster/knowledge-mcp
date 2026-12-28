@@ -28,6 +28,7 @@ import { DurableObjectIndexClient } from "./indexing/do-client.js";
 import { R2BundleStore } from "./store/r2.js";
 import { KnowledgeService, type BundleRuntime } from "./mcp/service.js";
 import { SERVER_INSTRUCTIONS } from "./mcp/instructions.js";
+import { handleWeb } from "./web/routes.js";
 import { registerOkfResources, registerOkfTools } from "./mcp/tools.js";
 import { capsFromEnv } from "./okf/caps.js";
 import { guardBundlePath } from "./okf/paths.js";
@@ -112,6 +113,27 @@ function assertLegacyBundleIds(ids: string[]): void {
   }
 }
 
+function registryService(env: Env): KnowledgeService {
+  const envRecord = env as unknown as Record<string, string | undefined>;
+  const config = registryConfigFromEnv(envRecord);
+  const db = env.REGISTRY_DB as unknown as RegistryD1Database;
+  const directory = new RegistryDirectory({
+    db,
+    store: new R2BundleStore({ bucket: env.BUNDLES }),
+    config,
+    indexFactory: (bundleId, generation) => {
+      const stub = env.BUNDLE_INDEX.get(env.BUNDLE_INDEX.idFromName(bundleId));
+      return new DurableObjectIndexClient(bundleId, stub, generation);
+    },
+  });
+  return new KnowledgeService({
+    directory,
+    registryDb: db,
+    registryConfig: config,
+    caps: capsFromEnv(envRecord),
+  });
+}
+
 /** Per-session MCP Durable Object. Tools act as the principal stored in the session props. */
 export class KnowledgeMcp extends McpAgent<Env, Record<string, never>, SessionProps> {
   server = new McpServer(
@@ -146,25 +168,7 @@ export class KnowledgeMcp extends McpAgent<Env, Record<string, never>, SessionPr
     };
 
     if (hasRegistryDb(this.env)) {
-      const config = registryConfigFromEnv(envRecord);
-      const store = new R2BundleStore({ bucket: this.env.BUNDLES });
-      const directory = new RegistryDirectory({
-        db: this.env.REGISTRY_DB as unknown as RegistryD1Database,
-        store,
-        config,
-        indexFactory: (bundleId, generation) => {
-          const stub = this.env.BUNDLE_INDEX.get(
-            this.env.BUNDLE_INDEX.idFromName(bundleId),
-          );
-          return new DurableObjectIndexClient(bundleId, stub, generation);
-        },
-      });
-      const service = new KnowledgeService({
-        directory,
-        registryDb: this.env.REGISTRY_DB as unknown as RegistryD1Database,
-        registryConfig: config,
-        caps,
-      });
+      const service = registryService(this.env);
       registerOkfTools(this.server, service, getPrincipal);
       registerOkfResources(this.server, service, getPrincipal);
       return;
@@ -281,6 +285,20 @@ export default {
           { status: 500 },
         );
       }
+    }
+
+    if (/^\/bundles(\/|$)/.test(url.pathname) && hasRegistryDb(env) && !misconfig) {
+      return handleWeb(request, env, {
+        service: () => registryService(env),
+        authenticate: (token) =>
+          authenticateForEnv(
+            new Request(url, { headers: { authorization: `Bearer ${token}` } }),
+            env,
+            url.origin,
+            // A session cookie is always an OAuth token, never the static one.
+            { ...auth, authToken: undefined },
+          ),
+      });
     }
 
     const isMcp = url.pathname === "/mcp" || url.pathname.startsWith("/mcp/");
